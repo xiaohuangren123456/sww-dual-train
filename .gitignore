@@ -1,0 +1,46 @@
+# ====== PlatformIO ======
+.pio/
+.pio/**/firmware.*
+.pio/**/*.map
+
+# ====== ESP-IDF / Arduino build ======
+build/
+dist/
+out/
+build/**/*.bin
+build/**/*.elf
+build/**/*.map
+build/**/*.o
+*.o
+*.obj
+*.d
+*.dep
+*.a
+*.lib
+
+# ====== IDE ======
+.idea/
+.vscode/.browse.c_cpp.db*
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch
+.vscode/tasks.json
+.vscode/settings.json
+*.iml
+.project
+.cproject
+
+# ====== Trae / AI ======
+.trae/
+
+# ====== OS ======
+.DS_Store
+Thumbs.db
+
+# ====== Python cache ======
+__pycache__/
+*.pyc
+*.pyo
+
+# ====== Third-party components (handle as git submodule manually) ======
+components/esp-dsp/
