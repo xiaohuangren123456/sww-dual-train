@@ -8,6 +8,19 @@ MLPerf Tiny Streaming Wakeword (DS-CNN, 3 classes) 完整 FP32 训练管线，�
 
 ---
 
+## 前置条件
+
+| 项 | 要求 | 说明 |
+|----|------|------|
+| **硬件** | ESP32-S3 WROOM-2-N8R8 | 8MB Flash + **8MB Octal PSRAM**。其他 S3 板子（如 N8R2）改 `platformio.ini` 里的 flash_size/psram 即可 |
+| **USB** | Type-C 数据线 | 供电 + 数据 |
+| **软件** | VS Code + PlatformIO 插件 | [platformio.org](https://platformio.org/install/ide?install=vscode) 一键装，自动拉 ESP-IDF 工具链 |
+| **Git** | 任意 | clone 用 |
+
+可选：esp-dsp（提供 HiFi4 SIMD 加速），没有也能跑。
+
+---
+
 ## 当前状态
 
 | 模块 | 状态 | 备注 |
