@@ -30,7 +30,6 @@ typedef struct sww_layer {
         } dw;
         struct {
             float *weight;      /* [Co, Ci] row-major: pw_w[oc*Ci + ic] */
-            float *bias;
             int    Ci;
             int    Co;
         } pw;
@@ -40,7 +39,6 @@ typedef struct sww_layer {
             float *mean;        /* running mean (eval) or batch mean (train) */
             float *var;         /* running var  (eval) or batch var  (train) */
             int    C;           /* per-channel count (= out_size / out_len) */
-            bool   training;     /* true=train, false=eval */
         } bn;
         struct {
             float *weight;
@@ -70,10 +68,6 @@ typedef struct {
 
     /* gradient (与 weights 同顺序, 由 sww_runtime_init 分配) */
     float       *gradients_psram;
-
-    /* Adam states (训练 only, 由 sww_runtime_init 分配) */
-    float       *adam_m;
-    float       *adam_v;
 } sww_model_graph_t;
 
 extern sww_model_graph_t g_sww_model;
@@ -85,7 +79,7 @@ extern sww_model_graph_t g_sww_model;
  * 失败时已分配的资源会被全部释放. */
 esp_err_t sww_model_loader_init(void);
 
-/* 释放权重 + layers 数组 (注意: gradients_psram / adam_m/v 由 runtime 管) */
+/* 释放权重 + layers 数组 (注意: gradients_psram 由 runtime 管) */
 void sww_model_loader_deinit(void);
 
 /* debug 打印 */

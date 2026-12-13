@@ -1,7 +1,16 @@
 #include "sww_dual.h"
+#include "sww_layout.h"
+#include "sww_ops_opt.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <stdlib.h>
+
+#if __has_include("esp_dsp.h")
+  #define SWW_HAS_ESP_DSP 1
+  #include "esp_dsp.h"
+#else
+  #define SWW_HAS_ESP_DSP 0
+#endif
 
 static const char *TAG = "sww_dual";
 
@@ -28,6 +37,136 @@ static sww_dual_arg_t    s_args[2]   = { 0 };
 static volatile bool     s_ready     = false;
 
 /* ---------- Kernels ---------- */
+#if SWW_USE_OPT_LAYOUT
+
+static void k_dw_fwd(sww_dual_arg_t *w)
+{
+    int K = w->b, out_len = w->c;
+    int T = out_len + K - 1;
+    for (int ch = w->start; ch < w->end; ch++) {
+        const float *x_c = w->p1 + ch * T;
+        const float *w_c = w->p2 + ch * K;
+        float       *y_c = w->o1 + ch * out_len;
+        for (int t = 0; t < out_len; t++) {
+            float sum;
+            switch (K) {
+            case 3:  sum = x_c[t]*w_c[0] + x_c[t+1]*w_c[1] + x_c[t+2]*w_c[2]; break;
+            case 5:  sum = x_c[t]*w_c[0] + x_c[t+1]*w_c[1] + x_c[t+2]*w_c[2]
+                         + x_c[t+3]*w_c[3] + x_c[t+4]*w_c[4]; break;
+            case 10: sum = x_c[t]*w_c[0] + x_c[t+1]*w_c[1] + x_c[t+2]*w_c[2] + x_c[t+3]*w_c[3]
+                         + x_c[t+4]*w_c[4] + x_c[t+5]*w_c[5] + x_c[t+6]*w_c[6] + x_c[t+7]*w_c[7]
+                         + x_c[t+8]*w_c[8] + x_c[t+9]*w_c[9]; break;
+            case 15: sum = x_c[t]*w_c[0] + x_c[t+1]*w_c[1] + x_c[t+2]*w_c[2] + x_c[t+3]*w_c[3]
+                         + x_c[t+4]*w_c[4] + x_c[t+5]*w_c[5] + x_c[t+6]*w_c[6] + x_c[t+7]*w_c[7]
+                         + x_c[t+8]*w_c[8] + x_c[t+9]*w_c[9] + x_c[t+10]*w_c[10] + x_c[t+11]*w_c[11]
+                         + x_c[t+12]*w_c[12] + x_c[t+13]*w_c[13] + x_c[t+14]*w_c[14]; break;
+            default: sum = 0.0f; for (int k = 0; k < K; k++) sum += x_c[t+k] * w_c[k]; break;
+            }
+            y_c[t] = sum;
+        }
+    }
+}
+
+static void k_dw_bwd(sww_dual_arg_t *w)
+{
+    int K = w->b, out_len = w->c;
+    int T = out_len + K - 1;
+    for (int ch = w->start; ch < w->end; ch++) {
+        const float *xi   = w->p1 + ch * T;
+        const float *dout = w->p2 + ch * out_len;
+        const float *wg   = w->p3 + ch * K;
+        float       *di   = w->o1 + ch * T;
+        float       *dw   = w->o2 + ch * K;
+        for (int k = 0; k < K; k++) {
+            float dw_sum = 0.0f;
+            float wv = wg[k];
+            for (int t = 0; t < out_len; t++) {
+                dw_sum += xi[t + k] * dout[t];
+                di[t + k] += wv * dout[t];
+            }
+            dw[k] = dw_sum;
+        }
+    }
+}
+
+static void k_pw_fwd(sww_dual_arg_t *w)
+{
+    int Ci = w->a, out_len = w->c;
+    int m = w->end - w->start;
+#if SWW_HAS_ESP_DSP
+    dspm_mult_f32_aes3(w->p2 + w->start * Ci, w->p1, w->o1 + w->start * out_len,
+                       m, Ci, out_len);
+#else
+    for (int t = 0; t < out_len; t++) {
+        for (int oc = w->start; oc < w->end; oc++) {
+            const float *g = w->p2 + oc * Ci;
+            float s = 0.0f;
+            for (int ic = 0; ic < Ci; ic++) s += w->p1[ic * out_len + t] * g[ic];
+            w->o1[oc * out_len + t] = s;
+        }
+    }
+#endif
+}
+
+static void k_pw_bwd_w(sww_dual_arg_t *w)
+{
+    int Ci = w->a, out_len = w->c;
+    int oc = w->start;
+    for (; oc + 3 < w->end; oc += 4) {
+        const float *do0 = w->p2 + (oc + 0) * out_len;
+        const float *do1 = w->p2 + (oc + 1) * out_len;
+        const float *do2 = w->p2 + (oc + 2) * out_len;
+        const float *do3 = w->p2 + (oc + 3) * out_len;
+        float *dw0 = w->o1 + (oc + 0) * Ci;
+        float *dw1 = w->o1 + (oc + 1) * Ci;
+        float *dw2 = w->o1 + (oc + 2) * Ci;
+        float *dw3 = w->o1 + (oc + 3) * Ci;
+        for (int ic = 0; ic < Ci; ic++) {
+            const float *inp_row = w->p1 + ic * out_len;
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+            for (int t = 0; t < out_len; t++) {
+                float x = inp_row[t];
+                s0 += do0[t] * x;
+                s1 += do1[t] * x;
+                s2 += do2[t] * x;
+                s3 += do3[t] * x;
+            }
+            dw0[ic] = s0;
+            dw1[ic] = s1;
+            dw2[ic] = s2;
+            dw3[ic] = s3;
+        }
+    }
+    for (; oc < w->end; oc++) {
+        const float *do_row = w->p2 + oc * out_len;
+        float *dw = w->o1 + oc * Ci;
+        for (int ic = 0; ic < Ci; ic++) {
+            const float *inp_row = w->p1 + ic * out_len;
+            float s = 0.0f;
+            for (int t = 0; t < out_len; t++) s += do_row[t] * inp_row[t];
+            dw[ic] = s;
+        }
+    }
+}
+
+static void k_pw_bwd_i(sww_dual_arg_t *w)
+{
+    int Ci = w->a, Co = w->b, in_len = w->c;
+    for (int oc = 0; oc < Co; oc++) {
+        const float *do_row = w->p2 + oc * in_len;
+        const float *w_row  = w->p3 + oc * Ci;
+        for (int ic = w->start; ic < w->end; ic++) {
+            float wv = w_row[ic];
+            float *di_row = w->o1 + ic * in_len;
+            for (int t = 0; t < in_len; t++) {
+                di_row[t] += wv * do_row[t];
+            }
+        }
+    }
+}
+
+#else /* !SWW_USE_OPT_LAYOUT (baseline [T, C]) */
+
 static void k_dw_fwd(sww_dual_arg_t *w)
 {
     int C = w->a, K = w->b, out_len = w->c;
@@ -66,14 +205,12 @@ static void k_dw_bwd(sww_dual_arg_t *w)
 static void k_pw_fwd(sww_dual_arg_t *w)
 {
     int Ci = w->a, Co = w->b, out_len = w->c;
-    const float *bias = w->p3;
     for (int oc = w->start; oc < w->end; oc++) {
-        float b = bias ? bias[oc] : 0.0f;
         const float *g = w->p2 + oc * Ci;
         float       *y = w->o1 + oc;
         for (int t = 0; t < out_len; t++) {
             const float *x = w->p1 + t * Ci;
-            float s = b;
+            float s = 0.0f;
             for (int ic = 0; ic < Ci; ic++) s += x[ic] * g[ic];
             y[t * Co] = s;
         }
@@ -84,11 +221,6 @@ static void k_pw_bwd_w(sww_dual_arg_t *w)
 {
     int Ci = w->a, Co = w->b, out_len = w->c;
     for (int oc = w->start; oc < w->end; oc++) {
-        if (w->o2) {
-            float b = 0.0f;
-            for (int t = 0; t < out_len; t++) b += w->p2[t * Co + oc];
-            w->o2[oc] = b;
-        }
         float *dw = w->o1 + oc * Ci;
         for (int ic = 0; ic < Ci; ic++) {
             float s = 0.0f;
@@ -113,6 +245,8 @@ static void k_pw_bwd_i(sww_dual_arg_t *w)
         }
     }
 }
+
+#endif /* SWW_USE_OPT_LAYOUT */
 
 /* ---------- Worker task ---------- */
 static void dual_worker(void *pv)
@@ -259,39 +393,39 @@ void sww_dual_dw_conv1d_backward(
 }
 
 void sww_dual_pw_conv1d_forward(
-    const float *input, float *output, const float *weight, const float *bias,
+    const float *input, float *output, const float *weight,
     int in_len, int out_len, int Ci, int Co,
     uint64_t *c0, uint64_t *c1)
 {
     int split = Co / 2;
     if (split < 1) {
-        sww_pw_conv1d_forward(input, output, weight, bias, in_len, out_len, Ci, Co);
+        sww_pw_conv1d_forward(input, output, weight, in_len, out_len, Ci, Co);
         return;
     }
     dual_call(DUAL_OP_PW_FWD,
-        (sww_dual_arg_t){ .p1=input, .p2=weight, .p3=bias, .o1=output,
+        (sww_dual_arg_t){ .p1=input, .p2=weight, .o1=output,
                           .a=Ci, .b=Co, .c=out_len, .start=0, .end=split },
-        (sww_dual_arg_t){ .p1=input, .p2=weight, .p3=bias, .o1=output,
+        (sww_dual_arg_t){ .p1=input, .p2=weight, .o1=output,
                           .a=Ci, .b=Co, .c=out_len, .start=split, .end=Co },
         c0, c1);
 }
 
 void sww_dual_pw_conv1d_backward_weight(
     const float *input, const float *d_output, const float *weight,
-    float *d_weight, float *d_bias,
+    float *d_weight,
     int in_len, int out_len, int Ci, int Co,
     uint64_t *c0, uint64_t *c1)
 {
     int split = Co / 2;
     if (split < 1) {
-        sww_pw_conv1d_backward(input, d_output, NULL, NULL, d_weight, d_bias,
+        sww_pw_conv1d_backward(input, d_output, NULL, NULL, d_weight,
                                in_len, out_len, Ci, Co);
         return;
     }
     dual_call(DUAL_OP_PW_BWD_W,
-        (sww_dual_arg_t){ .p1=input, .p2=d_output, .o1=d_weight, .o2=d_bias,
+        (sww_dual_arg_t){ .p1=input, .p2=d_output, .o1=d_weight,
                           .a=Ci, .b=Co, .c=out_len, .start=0, .end=split },
-        (sww_dual_arg_t){ .p1=input, .p2=d_output, .o1=d_weight, .o2=d_bias,
+        (sww_dual_arg_t){ .p1=input, .p2=d_output, .o1=d_weight,
                           .a=Ci, .b=Co, .c=out_len, .start=split, .end=Co },
         c0, c1);
 }
@@ -304,7 +438,7 @@ void sww_dual_pw_conv1d_backward_input(
 {
     int split = Ci / 2;
     if (split < 1) {
-        sww_pw_conv1d_backward(input, d_output, weight, d_input, NULL, NULL,
+        sww_pw_conv1d_backward(input, d_output, weight, d_input, NULL,
                                in_len, out_len, Ci, Co);
         return;
     }

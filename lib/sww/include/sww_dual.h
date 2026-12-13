@@ -43,14 +43,14 @@ void sww_dual_dw_conv1d_backward(
  *   写冲突: 零 — 每个 core 写自己 oc 段的 output.
  * ============================================================ */
 void sww_dual_pw_conv1d_forward(
-    const float *input, float *output, const float *weight, const float *bias,
+    const float *input, float *output, const float *weight,
     int in_len, int out_len, int Ci, int Co,
     uint64_t *core0_us, uint64_t *core1_us);
 
 /* ============================================================
  * PW Conv1D Backward
  *   拆为两次独立双核调用 (零 cross-core write conflict):
- *     sww_dual_pw_conv1d_backward_weight()  — 按 Co 分, 写 dWeight + dBias
+ *     sww_dual_pw_conv1d_backward_weight()  — 按 Co 分, 写 dWeight
  *     sww_dual_pw_conv1d_backward_input()   — 按 Ci 分, 写 dInput
  *   两者写完全不相交的 buffer (dWeight[Co, Ci] vs dInput[in_len, Ci]).
  *   weight 参数保持对称 — weight 版内部不使用 (dWeight 公式独立于 weight),
@@ -58,7 +58,7 @@ void sww_dual_pw_conv1d_forward(
  * ============================================================ */
 void sww_dual_pw_conv1d_backward_weight(
     const float *input, const float *d_output, const float *weight,
-    float *d_weight, float *d_bias,
+    float *d_weight,
     int in_len, int out_len, int Ci, int Co,
     uint64_t *core0_us, uint64_t *core1_us);
 

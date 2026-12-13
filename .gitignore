@@ -44,3 +44,4 @@ __pycache__/
 
 # ====== Third-party components (handle as git submodule manually) ======
 components/esp-dsp/
+components/esp-dl/

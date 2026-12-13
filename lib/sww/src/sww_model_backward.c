@@ -1,6 +1,8 @@
 #include "sww_model_backward.h"
 #include "sww_runtime.h"
 #include "sww_ops.h"
+#include "sww_ops_opt.h"
+#include "sww_layout.h"
 #include "sww_dual.h"
 #include "sww_config.h"
 #include "esp_log.h"
@@ -85,8 +87,7 @@ uint64_t sww_model_backward_run(
         switch (L->type) {
 
         case OP_SOFTMAX:
-        case OP_FLATTEN:
-            /* Softmax CE 已合并, Flatten 无 backward 参数 */
+            /* Softmax CE 已合并 */
             break;
 
         case OP_DROPOUT:
@@ -103,10 +104,17 @@ uint64_t sww_model_backward_run(
             break;
 
         case OP_BN: {
-            /* BN eval mode backward (纯仿射, 无 training 交叉项):
-             *   dInput = dOutput * scale[c]   scale = gamma / sqrt(running_var + eps)
-             *   dgamma = Σ dOutput * norm      norm = (input - mean) / sqrt(var + eps)
-             *   dbeta  = Σ dOutput */
+#if SWW_USE_OPT_LAYOUT
+            sww_opt_bn_backward(
+                L->rt.input,
+                d_cur,
+                L->p.bn.gamma, L->p.bn.mean, L->p.bn.var,
+                L->rt.bn_invstd,
+                d_next,
+                GRAD_OFF(L->p.bn.gamma),
+                GRAD_OFF(L->p.bn.beta),
+                BN_EPSILON, L->out_len, L->p.bn.C);
+#else
             sww_bn_backward(
                 L->rt.input,
                 d_cur,
@@ -115,33 +123,39 @@ uint64_t sww_model_backward_run(
                 d_next,
                 GRAD_OFF(L->p.bn.gamma),
                 GRAD_OFF(L->p.bn.beta),
-                BN_EPSILON, L->out_len, L->p.bn.C,
-                false);          /* eval 模式 */
+                BN_EPSILON, L->out_len, L->p.bn.C);
+#endif
             break;
         }
 
         case OP_PW: {
             int Ci = L->p.pw.Ci, Co = L->p.pw.Co;
-            /* 🔥 DW backward 用 += 跨时间步累加, PW 虽然用 = 但清零保险
-             *   不清零的话 swap 后 d_next 还残留上一层的 dInput */
-            memset(d_next, 0, L->in_size * sizeof(float));
 #if ENABLE_DUAL
-            /* 拆两次: dW+dBias 按 Co 分, dInput 按 Ci 分 — 零 cross-core write conflict */
+            /* 双核 k_pw_bwd_i 使用 += 累加, 调用前必须清零 d_next */
+            memset(d_next, 0, L->in_size * sizeof(float));
+            /* 拆两次: dW 按 Co 分, dInput 按 Ci 分 — 零 cross-core write conflict */
             uint64_t c0w = 0, c1w = 0, c0i = 0, c1i = 0;
             sww_dual_pw_conv1d_backward_weight(
                 L->rt.input, d_cur, L->p.pw.weight,
-                GRAD_OFF(L->p.pw.weight), GRAD_OFF(L->p.pw.bias),
+                GRAD_OFF(L->p.pw.weight),
                 L->in_len, L->out_len, Ci, Co, &c0w, &c1w);
             sww_dual_pw_conv1d_backward_input(
                 L->rt.input, d_cur, L->p.pw.weight,
                 d_next,
                 L->in_len, L->out_len, Ci, Co, &c0i, &c1i);
             c0 = c0w + c0i;  c1 = c1w + c1i;
+#elif SWW_USE_OPT_LAYOUT
+            /* sww_opt_pw_conv1d_backward 内部已清零 d_input, 无需重复 memset */
+            sww_opt_pw_conv1d_backward(
+                L->rt.input, d_cur, L->p.pw.weight,
+                d_next,
+                GRAD_OFF(L->p.pw.weight),
+                L->in_len, L->out_len, Ci, Co);
 #else
             sww_pw_conv1d_backward(
                 L->rt.input, d_cur, L->p.pw.weight,
                 d_next,
-                GRAD_OFF(L->p.pw.weight), GRAD_OFF(L->p.pw.bias),
+                GRAD_OFF(L->p.pw.weight),
                 L->in_len, L->out_len, Ci, Co);
 #endif
             break;
@@ -157,6 +171,11 @@ uint64_t sww_model_backward_run(
                 L->rt.input, d_cur, L->p.dw.weight,
                 d_next, GRAD_OFF(L->p.dw.weight),
                 L->in_len, L->out_len, C, K, &c0, &c1);
+#elif SWW_USE_OPT_LAYOUT
+            sww_opt_dw_conv1d_backward(
+                L->rt.input, d_cur, L->p.dw.weight,
+                d_next, GRAD_OFF(L->p.dw.weight),
+                L->in_len, L->out_len, C, K);
 #else
             sww_dw_conv1d_backward(
                 L->rt.input, d_cur, L->p.dw.weight,

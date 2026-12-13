@@ -17,7 +17,7 @@ static const char *TAG = "sww_model_loader";
 sww_model_graph_t g_sww_model;
 
 /* ============================================================
- * 权重元素总数 (用于 final 校验 + runtime 梯度/Adam 分配)
+ * 权重元素总数 (用于 final 校验 + runtime 梯度分配)
  * 注意: 这里是 float 元素数, NOT bytes
  * ============================================================ */
 #define NUM_WEIGHT_ELEMS \
@@ -48,7 +48,7 @@ esp_err_t sww_model_loader_init(void)
              (unsigned long)total_bytes,
              total_bytes / 1024.0f);
 
-    float *weights = heap_caps_malloc(total_bytes, MALLOC_CAP_SPIRAM);
+    float *weights = heap_caps_aligned_alloc(16, total_bytes, MALLOC_CAP_SPIRAM);
     if (!weights) {
         ESP_LOGE(TAG, "PSRAM alloc failed");
         return ESP_ERR_NO_MEM;
@@ -98,7 +98,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].p.pw.Ci     = PW0_Ci;
     layers[li].p.pw.Co     = PW0_Co;
     layers[li].p.pw.weight = weights + g_w;
-    layers[li].p.pw.bias   = NULL;
     g_w += PW0_Co * PW0_Ci;
     li++;
 
@@ -118,7 +117,6 @@ esp_err_t sww_model_loader_init(void)
     memcpy(weights + g_w, bn0_var,   BN0_C * sizeof(float));
     layers[li].p.bn.var   = weights + g_w;  g_w += BN0_C;
     layers[li].p.bn.C = BN0_C;
-    layers[li].p.bn.training = false;
     li++;
 
     /* ---- ReLU0: 无权重, in_size=out_size=BN0 out ---- */
@@ -163,7 +161,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = layers[li].out_len * PW1_Co;
     layers[li].p.pw.Ci = PW1_Ci;  layers[li].p.pw.Co = PW1_Co;
     layers[li].p.pw.weight = weights + g_w;
-    layers[li].p.pw.bias   = NULL;
     g_w += PW1_Co * PW1_Ci;
     li++;
 
@@ -183,7 +180,6 @@ esp_err_t sww_model_loader_init(void)
     memcpy(weights + g_w, bn1_var,   BN1_C * sizeof(float));
     layers[li].p.bn.var   = weights + g_w;  g_w += BN1_C;
     layers[li].p.bn.C = BN1_C;
-    layers[li].p.bn.training = false;
     li++;
 
     /* ---- ReLU1 ---- */
@@ -228,7 +224,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = layers[li].out_len * PW2_Co;
     layers[li].p.pw.Ci = PW2_Ci;  layers[li].p.pw.Co = PW2_Co;
     layers[li].p.pw.weight = weights + g_w;
-    layers[li].p.pw.bias   = NULL;
     g_w += PW2_Co * PW2_Ci;
     li++;
 
@@ -248,7 +243,6 @@ esp_err_t sww_model_loader_init(void)
     memcpy(weights + g_w, bn2_var,   BN2_C * sizeof(float));
     layers[li].p.bn.var   = weights + g_w;  g_w += BN2_C;
     layers[li].p.bn.C = BN2_C;
-    layers[li].p.bn.training = false;
     li++;
 
     /* ---- ReLU2 ---- */
@@ -293,7 +287,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = layers[li].out_len * PW3_Co;
     layers[li].p.pw.Ci = PW3_Ci;  layers[li].p.pw.Co = PW3_Co;
     layers[li].p.pw.weight = weights + g_w;
-    layers[li].p.pw.bias   = NULL;
     g_w += PW3_Co * PW3_Ci;
     li++;
 
@@ -313,7 +306,6 @@ esp_err_t sww_model_loader_init(void)
     memcpy(weights + g_w, bn3_var,   BN3_C * sizeof(float));
     layers[li].p.bn.var   = weights + g_w;  g_w += BN3_C;
     layers[li].p.bn.C = BN3_C;
-    layers[li].p.bn.training = false;
     li++;
 
     /* ---- ReLU3 ---- */
@@ -386,7 +378,7 @@ fail:
 
 /* ============================================================
  * 释放
- * 顺序: 先 deinit runtime (释放 gradients/adam, 清 model 里的对应指针)
+ * 顺序: 先 deinit runtime (释放 gradients, 清 model 里的对应指针)
  *       再 deinit model_loader (释放 weights + layers)
  * ============================================================ */
 void sww_model_loader_deinit(void)
@@ -401,8 +393,6 @@ void sww_model_loader_deinit(void)
     }
     /* runtime 可能还引用: 置 NULL 防止悬空 */
     g_sww_model.gradients_psram    = NULL;
-    g_sww_model.adam_m             = NULL;
-    g_sww_model.adam_v             = NULL;
     g_sww_model.num_layers         = 0;
     g_sww_model.weights_total_bytes = 0;
     ESP_LOGI(TAG, "deinit done");
@@ -420,7 +410,6 @@ static const char *type_name(sww_layer_type_t t)
         case OP_BN:      return "BN";
         case OP_RELU:    return "ReLU";
         case OP_DROPOUT: return "Dropout";
-        case OP_FLATTEN: return "Flatten";
         case OP_FC:      return "FC";
         case OP_SOFTMAX: return "Softmax";
         default:         return "?";

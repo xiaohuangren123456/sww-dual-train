@@ -55,14 +55,14 @@ void sww_dw_conv1d_backward(
 }
 
 /* ============================================================
- * PW Conv1D Forward — 矩阵乘 [Co, Ci] × [Ci, out_len] + bias
+ * PW Conv1D Forward — 矩阵乘 [Co, Ci] × [Ci, out_len] (无 bias)
  * ------------------------------------------------------------
- * output[t, oc] = sum_ic input[t, ic] * w[oc, ic] + bias[oc]
+ * output[t, oc] = sum_ic input[t, ic] * w[oc, ic]
  * 内层按 out_len (t) 走, 内层再按 Ci 累加.
  * weight 按 [Co, Ci] row-major 存: w[oc * Ci + ic]
  * ============================================================ */
 void sww_pw_conv1d_forward(
-    const float *input, float *output, const float *weight, const float *bias,
+    const float *input, float *output, const float *weight,
     int in_len, int out_len, int Ci, int Co)
 {
     /* out_len == in_len 对于 valid padding 的 PW conv 总成立 (1×1 不改变 time 维) */
@@ -70,11 +70,10 @@ void sww_pw_conv1d_forward(
     for (int oc = 0; oc < Co; oc++) {
         float *y_row = output + oc;
         const float *w_row = weight + oc * Ci;
-        float b = bias ? bias[oc] : 0.0f;
 
         for (int t = 0; t < out_len; t++) {
             const float *x_row = input + t * Ci;
-            float sum = b;
+            float sum = 0.0f;
             for (int ic = 0; ic < Ci; ic++) {
                 sum += x_row[ic] * w_row[ic];
             }
@@ -86,20 +85,9 @@ void sww_pw_conv1d_forward(
 /* PW Conv1D Backward — partition 依据不同维度的关键实现 */
 void sww_pw_conv1d_backward(
     const float *input, const float *d_output, const float *weight,
-    float *d_input, float *d_weight, float *d_bias,
+    float *d_input, float *d_weight,
     int in_len, int out_len, int Ci, int Co)
 {
-    /* dBias[oc] = sum_t d_output[t, oc] (PW 无 bias 时 d_bias=NULL 跳过) */
-    if (d_bias) {
-        for (int oc = 0; oc < Co; oc++) {
-            float b = 0.0f;
-            for (int t = 0; t < out_len; t++) {
-                b += d_output[t * Co + oc];
-            }
-            d_bias[oc] = b;
-        }
-    }
-
     /* dWeight[oc, ic] = sum_t d_output[t, oc] * input[t, ic]
      * 按 oc 分块, 双核可并行 (dual_pw_weight_backward 按 Co/2 切) */
     for (int oc = 0; oc < Co; oc++) {
@@ -140,132 +128,48 @@ void sww_bn_forward(
     const float *input, float *output,
     const float *gamma, const float *beta,
     const float *mean, const float *var,
-    float *bn_invstd, float eps, int len, int C, bool training)
+    float *bn_invstd, float eps, int len, int C)
 {
-    if (training) {
-        /* --- Phase 1: 逐通道算 batch mean & var (局部变量, 不写回) --- */
-        /* mean/var 数组是 running stats (推理用), 训练时绝不能覆盖 */
-        for (int c = 0; c < C; c++) {
-            float sum = 0.0f;
-            for (int t = 0; t < len; t++) {
-                sum += input[t * C + c];
-            }
-            float batch_mean = sum / (float)len;
-
-            float v = 0.0f;
-            for (int t = 0; t < len; t++) {
-                float d = input[t * C + c] - batch_mean;
-                v += d * d;
-            }
-            float batch_var = v / (float)len;
-
-            float inv_s = 1.0f / sqrtf(batch_var + eps);
-            if (bn_invstd) bn_invstd[c] = inv_s;  /* backward 用这个 */
-
-            float scale  = gamma[c] * inv_s;
-            float offset = beta[c] - batch_mean * scale;
-
-            for (int t = 0; t < len; t++) {
-                float x = input[t * C + c];
-                output[t * C + c] = x * scale + offset;
-            }
-        }
-    } else {
-        /* --- 推理: 直接用 running mean/var ---
-         * 计算顺序对齐 TF fused_batch_norm:
-         *   scale[c]  = gamma[c] * rsqrt(var[c] + eps)
-         *   offset[c] = beta[c] - mean[c] * scale[c]
-         *   out[t,c]  = in[t,c] * scale[c] + offset[c]
-         * 先按通道预计算 scale/offset, 再逐元素做 FMA-friendly 运算 */
-        for (int c = 0; c < C; c++) {
-            float inv_s = 1.0f / sqrtf(var[c] + eps);
-            if (bn_invstd) bn_invstd[c] = inv_s;
-            float scale  = gamma[c] * inv_s;      /* gamma / sqrt(var+eps) */
-            float offset = beta[c] - mean[c] * scale;  /* beta - mean * gamma / sqrt(var+eps) */
-            for (int t = 0; t < len; t++) {
-                float x = input[t * C + c];
-                output[t * C + c] = x * scale + offset;
-            }
+    /* batch_size=1 使用冻结的 running mean/var:
+     *   scale[c]  = gamma[c] * rsqrt(var[c] + eps)
+     *   offset[c] = beta[c] - mean[c] * scale[c]
+     *   out[t,c]  = in[t,c] * scale[c] + offset[c] */
+    for (int c = 0; c < C; c++) {
+        float inv_s = 1.0f / sqrtf(var[c] + eps);
+        if (bn_invstd) bn_invstd[c] = inv_s;
+        float scale  = gamma[c] * inv_s;
+        float offset = beta[c] - mean[c] * scale;
+        for (int t = 0; t < len; t++) {
+            float x = input[t * C + c];
+            output[t * C + c] = x * scale + offset;
         }
     }
 }
 
-/* BN Backward
- * ------------------------------------------------------------
- * ★ eval 模式 (training=false, 用 running mean/var, 单样本 SGD) ★
- * BN forward = 纯仿射: y[t,c] = x[t,c] * scale[c] + offset[c]
- *   scale[c]  = gamma[c] / sqrt(running_var[c] + eps)
- *   offset[c] = beta[c] - running_mean[c] * scale[c]
- * BN backward (纯仿射层, 无交叉项):
- *   dInput[t,c] = dOutput[t,c] * scale[c]
- *   dgamma[c]   = Σ_t dOutput[t,c] * norm[t,c]
- *   dbeta[c]    = Σ_t dOutput[t,c]
- *   norm[t,c]   = (input[t,c] - running_mean[c]) / sqrt(running_var[c] + eps)
- *
- * ★ training 模式 (batch stats) ★
- * BN backward 有交叉项, dInput 和整个 batch 的 d_output 求和耦合,
- * 只有 batch_size→∞ 时才收敛到 eval 公式.
- *   dInput[t,c] = (gamma[c] * inv_s[c] / len) * (
- *       len * d_output[t,c]
- *     - Σ_{t'} d_output[t',c]
- *     - norm[t,c] * Σ_{t'} d_output[t',c] * norm[t',c])
- * ============================================================ */
+/* BN Backward (batch_size=1 冻结 running stats, 保留 dgamma/dbeta/dInput) */
 void sww_bn_backward(
     const float *input, const float *d_output,
     const float *gamma, const float *mean, const float *var,
     const float *bn_invstd,
     float *d_input, float *d_gamma, float *d_beta,
-    float eps, int len, int C, bool training)
+    float eps, int len, int C)
 {
     for (int c = 0; c < C; c++) {
         float inv_s = bn_invstd ? bn_invstd[c] : 1.0f / sqrtf(var[c] + eps);
-        float scale = gamma[c] * inv_s;     // 和 forward eval scale 完全一致
+        float scale = gamma[c] * inv_s;
         float m     = mean[c];
 
-        /* Phase 1: 逐 t reduce, 算 dgamma, dbeta (两种模式都一样) */
-        float dgamma_c  = 0.0f;
-        float dbeta_c   = 0.0f;
-        float sum_dout  = 0.0f;
-        float sum_n_do  = 0.0f;   // Σ d_output * norm — training 模式交叉项要用
-
-        if (training) {
-            for (int t = 0; t < len; t++) {
-                float do_val = d_output[t * C + c];
-                float norm   = (input[t * C + c] - m) * inv_s;
-                dgamma_c += do_val * norm;
-                dbeta_c  += do_val;
-                sum_dout += do_val;
-                sum_n_do += do_val * norm;
-            }
-        } else {
-            /* eval 模式: 不需要 sum_dout / sum_n_do (没有交叉项) */
-            for (int t = 0; t < len; t++) {
-                float do_val = d_output[t * C + c];
-                float norm   = (input[t * C + c] - m) * inv_s;
-                dgamma_c += do_val * norm;
-                dbeta_c  += do_val;
-            }
+        float dgamma_c = 0.0f;
+        float dbeta_c  = 0.0f;
+        for (int t = 0; t < len; t++) {
+            float do_val = d_output[t * C + c];
+            float norm   = (input[t * C + c] - m) * inv_s;
+            dgamma_c += do_val * norm;
+            dbeta_c  += do_val;
+            d_input[t * C + c] = do_val * scale;
         }
-
         d_gamma[c] = dgamma_c;
         d_beta[c]  = dbeta_c;
-
-        /* Phase 2: dInput */
-        if (training) {
-            /* training 模式: 完整交叉项公式 */
-            float inv_len = 1.0f / (float)len;
-            float coeff   = scale * inv_len;
-            for (int t = 0; t < len; t++) {
-                float do_val = d_output[t * C + c];
-                float norm   = (input[t * C + c] - m) * inv_s;
-                d_input[t * C + c] = coeff * (len * do_val - sum_dout - norm * sum_n_do);
-            }
-        } else {
-            /* eval 模式: 纯仿射 dInput = dOutput * scale (无交叉项!) */
-            for (int t = 0; t < len; t++) {
-                d_input[t * C + c] = d_output[t * C + c] * scale;
-            }
-        }
     }
 }
 
@@ -309,15 +213,6 @@ void sww_dropout_forward(const float *input, float *output,
             mask[i] = 1.0f;               /* keep — 纯 0/1, 不带缩放 */
             output[i] = input[i] * inv_keep;   /* inv_keep 只乘一次 */
         }
-    }
-}
-
-void sww_dropout_forward_with_mask(const float *input, float *output,
-                                   const float *mask, int size, float inv_keep)
-{
-    /* mask 是 0/1, 乘一次 inv_keep */
-    for (int i = 0; i < size; i++) {
-        output[i] = input[i] * mask[i] * inv_keep;
     }
 }
 
@@ -429,9 +324,8 @@ float sww_softmax_cross_entropy(const float *logits, int label, float *dlogits)
     }
     prob_label = dlogits[label];
 
-    /* loss = -log(softmax[label]) = -(logits[label] - mx) + log(sum_exp) */
-    float log_sum_exp = logf(sum) + mx;  /* 数值稳定的 log(sum(exp)) */
-    float loss = -(logits[label] - mx) + log_sum_exp;
+    /* loss = -log(softmax[label]) = -(logits[label] - mx) + log(sum_exp_shifted) */
+    float loss = -(logits[label] - mx) + logf(sum);
     (void)prob_label;  /* dlogits 已被覆盖成 softmax 概率 */
 
     /* dlogits[i] = softmax[i] - one_hot[i]

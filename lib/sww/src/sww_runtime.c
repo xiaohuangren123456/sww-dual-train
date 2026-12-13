@@ -1,6 +1,7 @@
 #include "sww_runtime.h"
 #include "sww_config.h"
 #include "sww_model.h"
+#include "sww_layout.h"
 
 #include <string.h>
 #include "esp_log.h"
@@ -29,14 +30,10 @@ static void runtime_release_all(void)
     if (rt->saved_inputs_pool)  { heap_caps_free(rt->saved_inputs_pool);  rt->saved_inputs_pool = NULL; }
     if (rt->dropout_mask_pool)  { heap_caps_free(rt->dropout_mask_pool);  rt->dropout_mask_pool = NULL; }
     if (rt->gradients_pool)     { heap_caps_free(rt->gradients_pool);     rt->gradients_pool = NULL; }
-    if (rt->adam_m)             { heap_caps_free(rt->adam_m);             rt->adam_m = NULL; }
-    if (rt->adam_v)             { heap_caps_free(rt->adam_v);             rt->adam_v = NULL; }
     if (rt->bn_invstd_pool)     { heap_caps_free(rt->bn_invstd_pool);     rt->bn_invstd_pool = NULL; }
 
     /* 同步清理 model graph 里可能的引用 */
     if (g_sww_model.gradients_psram)    { g_sww_model.gradients_psram    = NULL; }
-    if (g_sww_model.adam_m)             { g_sww_model.adam_m             = NULL; }
-    if (g_sww_model.adam_v)             { g_sww_model.adam_v             = NULL; }
 
     /* 同时清掉各层 rt.input/output/dropout_mask 等指针 (但不 rt.output,
      * 因为 output 默认会在 forward_start 里重置). 这里只清我们填过的. */
@@ -156,7 +153,7 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     size_t grad_bytes    = model->weights_total_bytes;             /* 已是 bytes */
     size_t runtime_bytes = pp_bytes * 2 + saved_bytes + mask_bytes
                          + bn_invstd_bytes
-                         + grad_bytes + grad_bytes * 2;   /* grad + adam_m + adam_v */
+                         + grad_bytes;
 
     ESP_LOGI(TAG, "Phase1 totals:");
     ESP_LOGI(TAG, "  pingpong each   : %d floats = %lu bytes",
@@ -170,8 +167,6 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
              (unsigned long)num_bn_layers);
     ESP_LOGI(TAG, "  gradients       : %lu bytes (weights_total_bytes)",
              (unsigned long)grad_bytes);
-    ESP_LOGI(TAG, "  adam m + v      : %lu bytes",
-             (unsigned long)(grad_bytes * 2));
     ESP_LOGI(TAG, "  runtime TOTAL   : %lu bytes (%.1f KB)",
              (unsigned long)runtime_bytes, runtime_bytes / 1024.0f);
 
@@ -185,7 +180,7 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
              (unsigned long)internal_before.total_free_bytes,
              (unsigned long)internal_before.largest_free_block);
 
-    g_sww_runtime.ping_pong_A = heap_caps_malloc(pp_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_sww_runtime.ping_pong_A = heap_caps_aligned_alloc(16, pp_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!g_sww_runtime.ping_pong_A) {
         multi_heap_info_t info;
         heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
@@ -198,7 +193,7 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
         return ESP_ERR_NO_MEM;
     }
 
-    g_sww_runtime.ping_pong_B = heap_caps_malloc(pp_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_sww_runtime.ping_pong_B = heap_caps_aligned_alloc(16, pp_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!g_sww_runtime.ping_pong_B) {
         multi_heap_info_t info;
         heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
@@ -233,7 +228,7 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     }
     memset(g_sww_runtime.dropout_mask_pool, 0, mask_bytes);
 
-    /* gradients 和 adam: 与 weights 同数量的 floats, 直接按 bytes malloc */
+    /* gradients: 与 weights 同数量的 floats, 直接按 bytes malloc */
     g_sww_runtime.gradients_pool = heap_caps_malloc(grad_bytes, MALLOC_CAP_SPIRAM);
     if (!g_sww_runtime.gradients_pool) {
         ESP_LOGE(TAG, "gradients_pool PSRAM alloc failed");
@@ -241,30 +236,13 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     }
     memset(g_sww_runtime.gradients_pool, 0, grad_bytes);
 
-    g_sww_runtime.adam_m = heap_caps_malloc(grad_bytes, MALLOC_CAP_SPIRAM);
-    if (!g_sww_runtime.adam_m) {
-        ESP_LOGE(TAG, "adam_m PSRAM alloc failed");
-        goto fail;
-    }
-    memset(g_sww_runtime.adam_m, 0, grad_bytes);
-
-    g_sww_runtime.adam_v = heap_caps_malloc(grad_bytes, MALLOC_CAP_SPIRAM);
-    if (!g_sww_runtime.adam_v) {
-        ESP_LOGE(TAG, "adam_v PSRAM alloc failed");
-        goto fail;
-    }
-    memset(g_sww_runtime.adam_v, 0, grad_bytes);
-
     /* --- 真实大小统计 (所有 Phase 分配完后统一填) --- */
     g_sww_runtime.ping_pong_size          = max_out;
     g_sww_runtime.total_saved_inputs_bytes = saved_bytes;
     g_sww_runtime.total_mask_bytes         = mask_bytes;
     g_sww_runtime.total_gradients_bytes    = grad_bytes;
-    g_sww_runtime.adam_elem_count          = grad_bytes / sizeof(float);  /* weights_total_bytes 是 bytes, 转 float 数 */
-    /* total_runtime_bytes 在 Phase1 已算好 (含 pp×2 + saved + mask + bn_invstd + grad + adam_mv) */
+    /* total_runtime_bytes 在 Phase1 已算好 (含 pp×2 + saved + mask + bn_invstd + grad) */
     g_sww_runtime.total_runtime_bytes     = runtime_bytes;
-    /* adam_m 和 adam_v 各占 grad_bytes, 合计 2*grad_bytes
-     * 但 runtime_bytes 已经包含了. */
 
     /* ---------- Phase 3: 填充每层 rt 指针 ---------- */
 
@@ -308,10 +286,8 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
         l->rt.output = g_sww_runtime.ping_pong_A;
     }
 
-    /* ---------- Phase 4: 回写 gradients/adam 指针到 model graph ---------- */
+    /* ---------- Phase 4: 回写 gradients 指针到 model graph ---------- */
     model->gradients_psram = g_sww_runtime.gradients_pool;
-    model->adam_m          = g_sww_runtime.adam_m;
-    model->adam_v          = g_sww_runtime.adam_v;
 
     /* 清理临时数组 */
     heap_caps_free(offsets);
@@ -337,9 +313,16 @@ void sww_runtime_forward_start(const float *input_sample, int input_len)
     sww_runtime_t *rt = &g_sww_runtime;
     sww_model_graph_t *m = &g_sww_model;
 
+#if SWW_USE_OPT_LAYOUT
+    /* 输入样本 [T, C] 重排为通道优先 [C, T] 存入 DW0 saved_input (零额外内存拷贝) */
+    (void)input_len;
+    sww_layout_rearrange_TC_to_CT(input_sample, m->layers[0].rt.input,
+                                  NUM_FRAMES, NUM_MEL_BINS);
+#else
     /* 样本 memcpy 到 DW0 saved_input 区域 (backward 要用) */
     memcpy(m->layers[0].rt.input, input_sample,
            (size_t)input_len * sizeof(float));
+#endif
 
     /* DW0 output = ping_pong_B
      * (因为 DW0 是第一层, 我们让奇数层写 B, 偶数层写 A) */
@@ -377,16 +360,6 @@ void sww_runtime_forward_end_layer(int layer_idx)
 }
 
 /* ============================================================
- * Forward 完成: 取 Softmax 层 output 指针
- * ============================================================ */
-
-const float* sww_runtime_forward_get_output(void)
-{
-    sww_model_graph_t *m = &g_sww_model;
-    return m->layers[m->num_layers - 1].rt.output;
-}
-
-/* ============================================================
  * Backward 开始
  * ============================================================ */
 
@@ -412,16 +385,7 @@ void sww_runtime_backward_start(float *dlogits /* [NUM_CLASSES] */)
         ? rt->ping_pong_A : rt->ping_pong_B;
     memcpy(target, dlogits, NUM_CLASSES * sizeof(float));
 
-    /* backward 逐层处理完后, d_input 会写到另一块.
-     * ping_pong_which 在 backward_end_layer 里会 toggle. */
-}
-
-/* backward 每层结束: pingpong 切换 */
-void sww_runtime_backward_end_layer(int layer_idx)
-{
-    (void)layer_idx;
-    sww_runtime_t *rt = &g_sww_runtime;
-    rt->ping_pong_which ^= 1;
+    /* backward 逐层处理完后, d_input 会写到另一块. */
 }
 
 /* ============================================================
@@ -476,10 +440,6 @@ void sww_runtime_dump_info(void)
              (unsigned long)rt->total_mask_bytes, rt->dropout_mask_pool);
     ESP_LOGI(TAG, "  [gradients]      %-12lu bytes   ptr=%p",
              (unsigned long)rt->total_gradients_bytes, rt->gradients_pool);
-    ESP_LOGI(TAG, "  [adam_m]         %-12lu bytes   ptr=%p",
-             (unsigned long)rt->total_gradients_bytes, rt->adam_m);
-    ESP_LOGI(TAG, "  [adam_v]         %-12lu bytes   ptr=%p",
-             (unsigned long)rt->total_gradients_bytes, rt->adam_v);
     ESP_LOGI(TAG, "  PSRAM used       %-12lu bytes  (free=%lu, max_contig=%lu)",
              (unsigned long)psram_info.total_allocated_bytes,
              (unsigned long)psram_info.total_free_bytes,

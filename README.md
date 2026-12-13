@@ -1,184 +1,90 @@
-# ESP32-S3 DS-CNN Dual-core Training
+# ESP32-S3 DS-CNN 端侧训练工程运行指南
 
-MLPerf Tiny Streaming Wakeword (DS-CNN, 3 classes) 完整 FP32 训练管线，在 ESP32-S3 双核上实现。
-
-单核 baseline + 双核 partition，纯 C 实现，不依赖 CMSIS-DSP。
-
-> **核心贡献**: DW/PW 算子按通道 partition，PW backward dWeight 按 Co 分、dInput 按 Ci 分 → 零 cross-core write conflict，无需 mutex/atomic。
+本项目为运行在 **ESP32-S3** 上的 MLPerf Tiny Streaming Wake Word (DS-CNN) FP32 端侧训练原型，支持单核与双核切换执行。
 
 ---
 
-## 前置条件
+## 1. 硬件与软件准备
 
-| 项 | 要求 | 说明 |
-|----|------|------|
-| **硬件** | ESP32-S3 WROOM-2-N8R8 | 8MB Flash + **8MB Octal PSRAM**。其他 S3 板子（如 N8R2）改 `platformio.ini` 里的 flash_size/psram 即可 |
-| **USB** | Type-C 数据线 | 供电 + 数据 |
-| **软件** | VS Code + PlatformIO 插件 | [platformio.org](https://platformio.org/install/ide?install=vscode) 一键装，自动拉 ESP-IDF 工具链 |
-| **Git** | 任意 | clone 用 |
+### 硬件要求
+- **开发板**：ESP32-S3（默认配置针对 **ESP32-S3 WROOM-2-N8R8**：8MB Flash + **8MB Octal PSRAM**）
+  - 若使用 **Quad PSRAM** 型号（如 N8R2），除修改 `platformio.ini` 外，还需将 `sdkconfig.defaults` 中的 `CONFIG_SPIRAM_MODE_OCT=y` 改为 `CONFIG_SPIRAM_MODE_QUAD=y`。
+- **连接线**：带数据传输功能的 USB Type-C 数据线（连接开发板的 UART/USB 串口）。
 
-可选：esp-dsp（提供 HiFi4 SIMD 加速），没有也能跑。
-
----
-
-## 当前状态
-
-| 模块 | 状态 | 备注 |
-|------|------|------|
-| Forward (单核) | ✅ | CRC32 对齐 PC Keras |
-| Forward (双核) | ✅ | DW/PW 按通道分，零写冲突 |
-| Backward (单核) | ✅ | 所有 18 个 weight gradient 与 PC mean/std/first8 对齐 |
-| Backward (双核) | ✅ | 接口与单核一致，`ENABLE_DUAL` 切换 |
-| SGD step | 🔲 | 尚未实现 |
-| 训练 epoch loop | 🔲 | 尚未实现 |
-
-### 已知性能瓶颈
-
-PW backward dWeight / dInput 当前使用 cache-hostile 循环顺序 (`oc → ic → t`)，内层跨 PSRAM stride Co/Ci 跳变导致大量 cache miss。
-
-实测：
-
-| 层 | 单核 | 双核 wall | 加速比 |
-|----|------|----------|--------|
-| PW0 backward | 6.9 ms | 3.9 ms | **1.8x** |
-| PW1 backward | 213 ms | 207 ms | **1.03x** ⚠️ |
-| PW2 backward | 134 ms | 130 ms | **1.03x** ⚠️ |
-
-DW backward 无此问题（per-channel 写入天然不冲突），加速比 ~1.7x 符合预期。
-
-解法：把 dWeight 循环从 `oc → ic → t` 改为 `t → oc → ic`，可降 cache miss 25x。
+### 软件环境（从 VS Code + PlatformIO 开始）
+1. **安装 VS Code**：前往 [code.visualstudio.com](https://code.visualstudio.com/) 下载并安装。
+2. **安装 PlatformIO 插件**：
+   - 打开 VS Code，进入左侧扩展商店（`Ctrl+Shift+X`）。
+   - 搜索 **`PlatformIO IDE`** 并点击安装（安装完成后重启 VS Code，左侧栏会出现蚂蚁图标）。
+3. **打开工程**：
+   - 在 VS Code 中选择 `File -> Open Folder...`，打开本工程根目录 `Dualcore/`。
+   - 首次打开时，PlatformIO 会自动初始化环境（`espressif32@6.10.0` + `ESP-IDF 5.4.0` 工具链，体积约 1~2 GB，请保持网络畅通并等待右下角状态栏初始化完成）。
 
 ---
 
-## 快速开始
+## 2. 编译、烧录与运行步骤
+
+> 所有命令可在 VS Code 底部状态栏点击对应图标执行，也可在 **PlatformIO Core CLI** 终端（点击左侧蚂蚁图标 → `Miscellaneous` → `New Terminal`）中输入执行。
+
+### 第一步：确认串口号
+将 ESP32-S3 连接到电脑：
+- **Windows**：打开“设备管理器 -> 端口 (COM 和 LPT)”，确认开发板对应的串口号（例如 `COM9`）。
+- **Linux**：通常为 `/dev/ttyUSB0` 或 `/dev/ttyACM0`。
+
+### 第二步：编译并烧录固件
+在 PlatformIO 终端执行（首次编译会自动拉取依赖并生成 `esptool.py`）：
 
 ```bash
-# Build & Flash
 pio run -e sww -t upload
+```
+*(若未自动识别端口，可加上 `--upload-port COM9` 指定串口)*
 
-# 烧录数据集 (PowerShell / bash 二选一)
-powershell -ExecutionPolicy Bypass -File scripts/burn_datasets.ps1 -Port COM9
-bash scripts/burn_datasets.sh /dev/ttyUSB0
+### 第三步：烧录数据集到 Flash 分区
+固件只包含程序与模型权重，数据集需单独烧录到 `partitions.csv` 定义的 `ds_train` / `ds_val` / `ds_test` 分区。**注意：必须在第二步编译完成后再执行本步**。
 
-# Monitor
+- **Windows (PowerShell)**（将 `COM9` 替换为你的实际串口）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts/burn_datasets.ps1 -Port COM9
+  ```
+- **Linux / macOS**：
+  ```bash
+  bash scripts/burn_datasets.sh /dev/ttyUSB0
+  ```
+
+> 后续仅修改 C 代码重新执行 `pio run -e sww -t upload` 时，不会擦除已烧录的数据集分区，无需重复执行第三步。
+
+### 第四步：打开串口监视器查看输出
+```bash
 pio device monitor -b 115200 -p COM9
 ```
-
-**单核/双核切换**: 修改 `lib/sww/include/sww_config.h` 里的 `ENABLE_DUAL` (0=单核, 1=双核)。
-
----
-
-## 模型
-
-DS-CNN, 22 层, 3 类 (yes/no/right)，1D Conv，valid padding：
-
-```
-Input[30×40] = 1200 floats
-DW0(C=40,K=3) → PW0(40→128) → BN0 → ReLU0 → Dropout0       (out_len=28)
-DW1(C=128,K=5) → PW1(128→128) → BN1 → ReLU1 → Dropout1    (out_len=24)
-DW2(C=128,K=10) → PW2(128→128) → BN2 → ReLU2 → Dropout2   (out_len=15)
-DW3(C=128,K=15) → PW3(128→32) → BN3 → ReLU3 → Dropout3    (out_len=1)
-Flatten → FC(32→3) → Softmax
-```
-
-权重 47707 floats = 186.4 KB (FP32)。
+上电或按开发板 `RST` 键后，串口将打印单样本 Forward、Softmax Cross-Entropy Loss、Backward 及各层耗时统计。
 
 ---
 
-## 双核 Partition 策略
+## 3. 常用配置开关
 
-| 算子 | Forward | Backward dWeight | Backward dInput |
-|------|---------|-----------------|----------------|
-| DW Conv1D | C/2 | C/2 | C/2 |
-| PW Conv1D | Co/2 | **Co/2** | **Ci/2** |
-| BN | *(待实现)* | *(待实现)* | *(待实现)* |
-
-PW backward dWeight 和 dInput 按**不同轴**划分 → 两个 worker 写完全不相交的 buffer，零 cross-core write conflict。
-
-### 调度模型
-
-两个常驻 FreeRTOS worker task + 4 个 binary semaphore：
-
-```
-主核:   写 s_args[0]/[1] → Give launch[0] → Give launch[1]
-                              Take done[0]  ← ← ← worker 完成
-                              Take done[1]
-                              读 s_args[0]/[1].exec_us
-
-worker: while(1) {
-            Take launch[i] → 执行 kernel → 写 exec_us → Give done[i]
-        }
-```
-
-无 fallback、无 timeout — 出问题直接挂死，便于 debug。
+| 功能 | 文件位置 | 宏名称 | 说明 |
+|---|---|---|---|
+| **单核 / 双核切换** | `lib/sww/include/sww_config.h` | `ENABLE_DUAL` | `0` = 单核，`1` = 双核（改后需重新 build & upload） |
+| **数据布局切换** | `lib/sww/include/sww_layout.h` | `SWW_USE_OPT_LAYOUT` | `1` = `[C, T]` 优化布局，`0` = `[T, C]` 基线布局 |
+| **梯度统计打印** | `src/main.c` | `SWW_VERIFY` | `1` = 打印各层梯度 `mean/std/CRC32`（用于与 PC 对照），`0` = 关闭 |
 
 ---
 
-## 项目结构
+## 4. 目录结构说明
 
-```
+```text
 Dualcore/
-├── src/main.c                        # 入口: init → forward → backward (待加 SGD)
-├── platformio.ini                    # PlatformIO 配置
-├── partitions.csv                    # Flash 分区表 (ds_train / ds_val / ds_model)
-├── sdkconfig.defaults
-│
-├── lib/sww/                          # 核心库
-│   ├── include/
-│   │   ├── sww_config.h              # 层枚举, ENABLE_DUAL, BN_EPSILON
-│   │   ├── sww_model.h               # 层 shape / K / C 常量
-│   │   ├── sww_weights.h             # 权重数组 (export_all.py 生成)
-│   │   ├── sww_ops.h                 # 纯 C 算子 (7 forward + 7 backward)
-│   │   ├── sww_dual.h                # 双核算子 (接口与 sww_ops 对齐)
-│   │   ├── sww_runtime.h             # pingpong + PSRAM pool 内存管理
-│   │   ├── sww_model_loader.h        # 权重 → PSRAM, 层表构建
-│   │   ├── sww_dataset_loader.h      # Flash 分区 mmap 数据集
-│   │   ├── sww_model_forward.h       # forward 串联 + profiling
-│   │   ├── sww_model_backward.h      # backward 串联
-│   │   └── sww_optimizer.h           # SGD (待实现)
-│   └── src/                          # 对应 .c
-│
-├── dataset/                          # 训练/验证/测试 packed bin
-│   ├── train_packed.bin              (n=100, 563 KB)
-│   ├── val_packed.bin                (n=10,  94 KB)
-│   └── test_packed.bin               (n=10,  94 KB)
-│
-├── scripts/
-│   ├── burn_datasets.ps1 / .sh       # 刷数据集到 Flash 分区
-│   ├── export_all.py                 # Keras h5 → sww_model.h + sww_weights.h
-│   ├── dataset_export.py             # TF Dataset → packed bin
-│   ├── get_dataset.py                # 原始音频 → TF Dataset
-│   └── pc_verify/                    # PC 端验证脚本 (已对齐, 归档)
-│       ├── pc_backward_compare.py    # PC ↔ ESP32 backward gradient 对比
-│       ├── pc_forward_compare.py     # PC ↔ ESP32 forward 输出对比
-│       └── verify_model_dataset.py   # 权重/数据集 CRC32 验证
-│
-└── components/esp-dsp/               # 乐鑫 DSP (保留, 未直接使用)
+├── src/main.c                  # 程序入口: 初始化 -> Forward -> Loss -> Backward
+├── platformio.ini              # PlatformIO 环境配置 ([env:sww])
+├── partitions.csv              # 8MB Flash 分区表 (factory / model / ds_train / ds_val / ds_test)
+├── sdkconfig.defaults          # ESP32-S3 + Octal PSRAM 默认配置
+├── lib/
+│   ├── sww/                    # 当前实际使用的核心训练库 (模型/算子/双核/内存管理)
+│   └── sww_espdl/              # 预留的 ESP-DL 对比实验接口骨架 (当前未接入运行)
+├── dataset/                    # 打包后的二进制数据集 (train / val / test_packed.bin)
+└── scripts/                    # 数据集烧录脚本、模型导出与 PC 端验证脚本
 ```
-
----
-
-## 验证
-
-所有 weight gradient 逐张量与 PC Keras `GradientTape` 对齐（mean/std/first8 完全一致）。验证流程：
-
-```bash
-# PC 端
-python scripts/pc_verify/pc_backward_compare.py \
-    --h5 path/to/str_ww_ref_model.h5 \
-    --bin dataset/train_packed.bin --idx 0
-
-# ESP32 端 (ENABLE_DUAL=0 或 1 都行, 结果一致)
-# Monitor 输出逐层 weight gradient mean/std/CRC32 → diff 两边
-```
-
----
-
-## 硬件要求
-
-- ESP32-S3 WROOM-2-N8R8 (8MB Flash + 8MB Octal PSRAM)
-- 240MHz Dual-core Xtensa LX7
-- PlatformIO + ESP-IDF framework
 
 ---
 

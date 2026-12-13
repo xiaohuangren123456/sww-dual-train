@@ -64,7 +64,6 @@ static void print_layer_timing(const char *stage,
         case OP_BN:       tname = "BN";       break;
         case OP_RELU:     tname = "ReLU";     break;
         case OP_DROPOUT:  tname = "Dropout";  break;
-        case OP_FLATTEN:  tname = "Flat";     break;
         case OP_FC:       tname = "FC";       break;
         case OP_SOFTMAX:  tname = "Softmax";  break;
         default: tname = "?"; break;

@@ -9,15 +9,7 @@
  * 用一个编译期宏切换, 不影响 baseline */
 
 #ifndef SWW_USE_OPT_LAYOUT
-#define SWW_USE_OPT_LAYOUT 0   /* 0 = baseline [T,C]; 1 = opt [C,T] */
-#endif
-
-#if SWW_USE_OPT_LAYOUT
-  #define SWW_OP(c) ((c))       /* opt: 通道优先, c = channel offset (stride=T) */
-  #define SWW_OP(t) ((t))       /* opt: 时间优先, t = time offset (stride=C... wait 不对) */
-#else
-  /* baseline: 时间优先 [T, C]
-   * input[t, c] = raw[t * C + c] */
+#define SWW_USE_OPT_LAYOUT 1   /* 0 = baseline [T,C]; 1 = opt [C,T] */
 #endif
 
 /* ============================================================

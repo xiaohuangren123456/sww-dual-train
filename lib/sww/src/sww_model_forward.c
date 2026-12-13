@@ -1,6 +1,8 @@
 #include "sww_model_forward.h"
 #include "sww_runtime.h"
 #include "sww_ops.h"
+#include "sww_ops_opt.h"
+#include "sww_layout.h"
 #include "sww_dual.h"
 #include "sww_config.h"
 #include "esp_log.h"
@@ -60,14 +62,19 @@ uint64_t sww_model_forward_run(
          *   layer->rt.output 是 pingpong opposite, ops 直接写它 ★ */
         float *fwd_input_src;
         if (li == 0) {
+#if SWW_USE_OPT_LAYOUT
+            /* sww_runtime_forward_start 已将样本重排为 [C, T] 存入 layers[0].rt.input */
+            fwd_input_src = layer->rt.input;
+#else
             fwd_input_src = (float *)input;
+#endif
         } else {
             fwd_input_src = g_sww_runtime.ping_pong_which
                 ? g_sww_runtime.ping_pong_A
                 : g_sww_runtime.ping_pong_B;
+            memcpy(layer->rt.input, fwd_input_src,
+                   (size_t)layer->in_size * sizeof(float));
         }
-        memcpy(layer->rt.input, fwd_input_src,
-               (size_t)layer->in_size * sizeof(float));
 
         uint64_t t0 = esp_timer_get_time();
         uint64_t c0 = 0, c1 = 0;
@@ -80,6 +87,11 @@ uint64_t sww_model_forward_run(
                 fwd_input_src, layer->rt.output, layer->p.dw.weight,
                 layer->in_len, layer->out_len,
                 layer->p.dw.C, layer->p.dw.K, &c0, &c1);
+#elif SWW_USE_OPT_LAYOUT
+            sww_opt_dw_conv1d_forward(
+                fwd_input_src, layer->rt.output, layer->p.dw.weight,
+                layer->in_len, layer->out_len,
+                layer->p.dw.C, layer->p.dw.K);
 #else
             sww_dw_conv1d_forward(
                 fwd_input_src, layer->rt.output, layer->p.dw.weight,
@@ -92,19 +104,35 @@ uint64_t sww_model_forward_run(
 #if ENABLE_DUAL
             sww_dual_pw_conv1d_forward(
                 fwd_input_src, layer->rt.output,
-                layer->p.pw.weight, layer->p.pw.bias,
+                layer->p.pw.weight,
                 layer->in_len, layer->out_len,
                 layer->p.pw.Ci, layer->p.pw.Co, &c0, &c1);
+#elif SWW_USE_OPT_LAYOUT
+            sww_opt_pw_conv1d_forward(
+                fwd_input_src, layer->rt.output,
+                layer->p.pw.weight,
+                layer->in_len, layer->out_len,
+                layer->p.pw.Ci, layer->p.pw.Co);
 #else
             sww_pw_conv1d_forward(
                 fwd_input_src, layer->rt.output,
-                layer->p.pw.weight, layer->p.pw.bias,
+                layer->p.pw.weight,
                 layer->in_len, layer->out_len,
                 layer->p.pw.Ci, layer->p.pw.Co);
 #endif
             break;
 
         case OP_BN:
+#if SWW_USE_OPT_LAYOUT
+            sww_opt_bn_forward(
+                fwd_input_src, layer->rt.output,
+                layer->p.bn.gamma, layer->p.bn.beta,
+                layer->p.bn.mean, layer->p.bn.var,
+                layer->rt.bn_invstd,
+                BN_EPSILON,
+                layer->out_len,
+                layer->p.bn.C);
+#else
             sww_bn_forward(
                 fwd_input_src, layer->rt.output,
                 layer->p.bn.gamma, layer->p.bn.beta,
@@ -112,8 +140,8 @@ uint64_t sww_model_forward_run(
                 layer->rt.bn_invstd,
                 BN_EPSILON,
                 layer->out_len,
-                layer->p.bn.C,
-                training);
+                layer->p.bn.C);
+#endif
             break;
 
         case OP_RELU:

@@ -8,9 +8,8 @@ typedef enum {
     OP_BN       = 2,   // BatchNormalization
     OP_RELU     = 3,   // ReLU activation
     OP_DROPOUT  = 4,   // Dropout (training only, eval = identity)
-    OP_FLATTEN  = 5,   // zero-cost reshape
-    OP_FC       = 6,   // Dense / Fully Connected
-    OP_SOFTMAX  = 7,   // Softmax
+    OP_FC       = 5,   // Dense / Fully Connected
+    OP_SOFTMAX  = 6,   // Softmax
     N_OP_TYPES
 } sww_layer_type_t;
 
@@ -34,7 +33,7 @@ typedef enum {
 #define BN_EPSILON         0.001f
 
 /* --- Dual-core switch: 1=双核, 0=单核 --- */
-#define ENABLE_DUAL        0
+#define ENABLE_DUAL        1
 
 /* --- Debug: layer output mean/std 打印 --- */
 #define SWW_DEBUG_OUTPUT_STATS  1

@@ -2,13 +2,13 @@
 #include "sww_layout.h"
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #if __has_include("esp_dsp.h")
   #define SWW_HAS_ESP_DSP 1
   #include "esp_dsp.h"
 #else
   #define SWW_HAS_ESP_DSP 0
-  #include <string.h>
 #endif
 
 /* ============================================================
@@ -50,30 +50,14 @@ void sww_opt_dw_conv1d_forward(
     }
 }
 
-/* DW Backward — 通道优先
- * dBias: dsps_dotprod_f32_aes3 (HiFi4 SIMD)
+/* DW Backward — 通道优先 (DW 无 bias)
  * dWeight[c, k] = dot(input[c, t..t+K-1], dOutput[c, 0..out_len-1]) per t
  * dInput accumulate */
 void sww_opt_dw_conv1d_backward(
     const float *input, const float *d_output, const float *weight,
-    float *d_input, float *d_weight, float *d_bias,
+    float *d_input, float *d_weight,
     int T, int out_len, int C, int K)
 {
-#if SWW_HAS_ESP_DSP
-    /* dBias per channel using HiFi4 dotprod */
-    for (int c = 0; c < C; c++) {
-        float b;
-        dsps_dotprod_f32_aes3(d_output + c * out_len, NULL, &b, out_len);
-        d_bias[c] = b;
-    }
-#else
-    for (int c = 0; c < C; c++) {
-        float b = 0.0f;
-        for (int t = 0; t < out_len; t++) b += d_output[c * out_len + t];
-        d_bias[c] = b;
-    }
-#endif
-
     /* dWeight + dInput — per channel independent (天然可 split) */
     for (int c = 0; c < C; c++) {
         const float *x_c  = input    + c * T;
@@ -108,7 +92,7 @@ void sww_opt_dw_conv1d_backward(
  * HiFi4 960MFLOP/s peak → ~1 ms FLOP time, 实际 ~15-25 μs → **2.5-4x 加速**
  * ============================================================ */
 void sww_opt_pw_conv1d_forward(
-    const float *input, float *output, const float *weight, const float *bias,
+    const float *input, float *output, const float *weight,
     int in_len, int out_len, int Ci, int Co)
 {
     (void)in_len;
@@ -127,41 +111,53 @@ void sww_opt_pw_conv1d_forward(
         }
     }
 #endif
-    /* bias add */
-    if (bias) {
-        for (int oc = 0; oc < Co; oc++) {
-            float b = bias[oc];
-            float *y = output + oc * out_len;
-            for (int t = 0; t < out_len; t++) y[t] += b;
-        }
-    }
 }
 
-/* PW Backward — channel-first [C, T] 布局下的 tile 化手工优化
+/* PW Backward — channel-first [C, T] 布局下的分块与顺序访存优化 (无 bias)
  * dWeight[co, ic] = Σ_t dOutput[co, t] * input[ic, t]
- * dInput[ic, t]  = Σ_co weight[co, ic] * dOutput[co, t] */
+ *   按 oc 4路分块: 每次从 PSRAM 读入 input[ic, t] 复用 4 次, 减少 4x PSRAM 读带宽
+ * dInput[ic, t]  = Σ_co weight[co, ic] * dOutput[co, t]
+ *   按 oc -> ic -> t: weight[oc, ic] 从 PSRAM 顺序 stride=1 读取, dInput/dOutput 在 SRAM 连续读写 */
 void sww_opt_pw_conv1d_backward(
     const float *input, const float *d_output, const float *weight,
-    float *d_input, float *d_weight, float *d_bias,
+    float *d_input, float *d_weight,
     int in_len, int out_len, int Ci, int Co)
 {
     (void)in_len;
 
-    /* dBias */
-    for (int oc = 0; oc < Co; oc++) {
-        float b = 0.0f;
-        const float *do_row = d_output + oc * out_len;
-        for (int t = 0; t < out_len; t++) b += do_row[t];
-        d_bias[oc] = b;
+    /* dWeight: 4-way oc tiling, 减少 PSRAM input 重复加载 */
+    int oc = 0;
+    for (; oc + 3 < Co; oc += 4) {
+        const float *do0 = d_output + (oc + 0) * out_len;
+        const float *do1 = d_output + (oc + 1) * out_len;
+        const float *do2 = d_output + (oc + 2) * out_len;
+        const float *do3 = d_output + (oc + 3) * out_len;
+        float *dw0 = d_weight + (oc + 0) * Ci;
+        float *dw1 = d_weight + (oc + 1) * Ci;
+        float *dw2 = d_weight + (oc + 2) * Ci;
+        float *dw3 = d_weight + (oc + 3) * Ci;
+        for (int ic = 0; ic < Ci; ic++) {
+            const float *inp_row = input + ic * out_len;
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+            for (int t = 0; t < out_len; t++) {
+                float x = inp_row[t];
+                s0 += do0[t] * x;
+                s1 += do1[t] * x;
+                s2 += do2[t] * x;
+                s3 += do3[t] * x;
+            }
+            dw0[ic] = s0;
+            dw1[ic] = s1;
+            dw2[ic] = s2;
+            dw3[ic] = s3;
+        }
     }
-
-    /* dWeight — tile Ci (TILE=32) */
-    for (int oc = 0; oc < Co; oc++) {
+    for (; oc < Co; oc++) {
         float *dw_row = d_weight + oc * Ci;
         const float *do_row = d_output + oc * out_len;
         for (int ic = 0; ic < Ci; ic++) {
+            const float *inp_row = input + ic * out_len;
             float sum = 0.0f;
-            const float *inp_row = input + ic * out_len;  /* input[ic, T] 连续! */
             for (int t = 0; t < out_len; t++) {
                 sum += do_row[t] * inp_row[t];
             }
@@ -169,13 +165,14 @@ void sww_opt_pw_conv1d_backward(
         }
     }
 
-    /* dInput — 直接矩阵乘思维, 内层按 Ci tile */
-    for (int ic = 0; ic < Ci; ic++) {
-        float *di_row = d_input + ic * out_len;
-        memset(di_row, 0, out_len * sizeof(float));
-        for (int oc = 0; oc < Co; oc++) {
-            float wv = weight[oc * Ci + ic];
-            const float *do_row = d_output + oc * out_len;
+    /* dInput: oc -> ic -> t, weight 顺序 stride=1 读 PSRAM, dInput/dOutput 连续访问 SRAM */
+    memset(d_input, 0, (size_t)Ci * out_len * sizeof(float));
+    for (int o = 0; o < Co; o++) {
+        const float *do_row = d_output + o * out_len;
+        const float *w_row  = weight + o * Ci;
+        for (int ic = 0; ic < Ci; ic++) {
+            float wv = w_row[ic];
+            float *di_row = d_input + ic * out_len;
             for (int t = 0; t < out_len; t++) {
                 di_row[t] += wv * do_row[t];
             }
@@ -187,46 +184,22 @@ void sww_opt_pw_conv1d_backward(
  * BN Forward / Backward — tile len=8 手工
  * C=32/128 很小, dsps 向量化收益不大, 纯 C tile 足够
  * ============================================================ */
-#define BN_TILE_LEN 8
-
 void sww_opt_bn_forward(
     const float *input, float *output,
     const float *gamma, const float *beta,
     const float *mean, const float *var,
-    float *bn_invstd, float eps, int len, int C, bool training)
+    float *bn_invstd, float eps, int len, int C)
 {
-    if (training) {
-        for (int c = 0; c < C; c++) {
-            float sum = 0.0f;
-            const float *x_c = input + c * len;
-            for (int t = 0; t < len; t++) sum += x_c[t];
-            float bm = sum / (float)len;
-
-            float v = 0.0f;
-            for (int t = 0; t < len; t++) { float d = x_c[t] - bm; v += d * d; }
-            float inv_s = 1.0f / sqrtf(v / (float)len + eps);
-            if (bn_invstd) bn_invstd[c] = inv_s;
-
-            float g = gamma[c], bt = beta[c];
-            /* normalize — tile len */
-            float *y_c = output + c * len;
-            for (int t0 = 0; t0 < len; t0 += BN_TILE_LEN) {
-                int tend = t0 + BN_TILE_LEN < len ? t0 + BN_TILE_LEN : len;
-                for (int t = t0; t < tend; t++) {
-                    y_c[t] = g * (x_c[t] - bm) * inv_s + bt;
-                }
-            }
-        }
-    } else {
-        for (int c = 0; c < C; c++) {
-            float inv_s = 1.0f / sqrtf(var[c] + eps);
-            if (bn_invstd) bn_invstd[c] = inv_s;
-            float g = gamma[c], bt = beta[c], m = mean[c];
-            const float *x_c = input + c * len;
-            float *y_c = output + c * len;
-            for (int t = 0; t < len; t++) {
-                y_c[t] = g * (x_c[t] - m) * inv_s + bt;
-            }
+    /* batch_size=1 冻结 running mean/var, 通道优先 [C, T] 连续访存 */
+    for (int c = 0; c < C; c++) {
+        float inv_s = 1.0f / sqrtf(var[c] + eps);
+        if (bn_invstd) bn_invstd[c] = inv_s;
+        float scale  = gamma[c] * inv_s;
+        float offset = beta[c] - mean[c] * scale;
+        const float *x_c = input + c * len;
+        float       *y_c = output + c * len;
+        for (int t = 0; t < len; t++) {
+            y_c[t] = x_c[t] * scale + offset;
         }
     }
 }
@@ -238,31 +211,25 @@ void sww_opt_bn_backward(
     float *d_input, float *d_gamma, float *d_beta,
     float eps, int len, int C)
 {
-    float inv_len = 1.0f / (float)len;
+    /* batch_size=1 冻结 running stats: dInput = dOutput * scale, 保留 dgamma/dbeta */
     for (int c = 0; c < C; c++) {
         float inv_s = bn_invstd ? bn_invstd[c] : 1.0f / sqrtf(var[c] + eps);
-        float g = gamma[c], m = mean[c];
+        float scale = gamma[c] * inv_s;
+        float m     = mean[c];
         const float *x_c  = input    + c * len;
         const float *do_c = d_output + c * len;
         float       *di_c = d_input  + c * len;
 
-        float dgamma = 0, dbeta = 0, sum_dout = 0, sum_norm_dout = 0;
+        float dgamma = 0.0f, dbeta = 0.0f;
         for (int t = 0; t < len; t++) {
             float do_val = do_c[t];
-            float norm = (x_c[t] - m) * inv_s;
+            float norm   = (x_c[t] - m) * inv_s;
             dgamma += do_val * norm;
             dbeta  += do_val;
-            sum_dout += do_val;
-            sum_norm_dout += do_val * norm;
+            di_c[t] = do_val * scale;
         }
         d_gamma[c] = dgamma;
         d_beta[c]  = dbeta;
-        float coeff = g * inv_s * inv_len;
-        for (int t = 0; t < len; t++) {
-            float do_val = do_c[t];
-            float norm = (x_c[t] - m) * inv_s;
-            di_c[t] = coeff * (len * do_val - sum_dout - norm * sum_norm_dout);
-        }
     }
 }
 

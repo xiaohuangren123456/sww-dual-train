@@ -34,15 +34,14 @@ void sww_dw_conv1d_backward(
     int          K);
 
 /* ============================================================
- * PW Conv1D Forward — 1×1 conv = 矩阵乘
+ * PW Conv1D Forward — 1×1 conv = 矩阵乘 (无 bias)
  * weight: [Co, Ci] row-major
- *   output[t*Co + oc] = sum_{ic} input[t*Ci + ic] * weight[oc*Ci + ic] + bias[oc]
+ *   output[t*Co + oc] = sum_{ic} input[t*Ci + ic] * weight[oc*Ci + ic]
  * ============================================================ */
 void sww_pw_conv1d_forward(
     const float *input,     /* [in_len * Ci]  */
     float       *output,    /* [out_len * Co] */
     const float *weight,    /* [Co * Ci]      */
-    const float *bias,      /* [Co] 或 NULL   */
     int          in_len,
     int          out_len,
     int          Ci,
@@ -55,7 +54,6 @@ void sww_pw_conv1d_backward(
     const float *weight,    /* [Co * Ci]           */
     float       *d_input,   /* [in_len * Ci] 清零  */
     float       *d_weight,  /* [Co * Ci]      清零 */
-    float       *d_bias,    /* [Co]           清零 */
     int          in_len,
     int          out_len,
     int          Ci,
@@ -73,35 +71,31 @@ void sww_bn_forward(
     float       *output,    /* [len * C]   */
     const float *gamma,     /* [C] scale   */
     const float *beta,      /* [C] shift   */
-    const float *mean,      /* [C] running 或 batch (train 时算完写回) */
-    const float *var,       /* [C] running 或 batch */
+    const float *mean,      /* [C] running mean */
+    const float *var,       /* [C] running var  */
     float       *bn_invstd, /* [C] 可选输出 1/sqrt(var+eps), backward 用, 传 NULL 不算 */
     float        eps,
     int          len,
-    int          C,
-    bool         training);
+    int          C);
 
 /* BN Backward — 完整 (dgamma/dbeta/dInput)
- * training=false (eval 模式): BN forward/backward 都用 running mean/var,
- *   BN 退化为纯仿射 y = x * scale + offset, dInput = dOutput * scale,
- *   完全不需要 batch stats, 和 batch_size 无关 — 单样本 SGD 正确.
- * training=true: 完整 batch 公式, dInput 有交叉项, 依赖 batch_size.
- * invstd 传 forward 存下的 (eval 模式下是 1/sqrt(running_var+eps)).
+ * batch_size=1 时使用 running mean/var (冻结统计量):
+ *   BN 退化为仿射 y = x * scale + offset, dInput = dOutput * scale,
+ *   同时计算 dgamma / dbeta 供优化器更新.
  * ============================================================ */
 void sww_bn_backward(
     const float *input,     /* [len * C] saved */
     const float *d_output,  /* [len * C]       */
     const float *gamma,     /* [C]             */
-    const float *mean,      /* [C] — running (eval) 或 batch (training) */
-    const float *var,       /* [C]             */
+    const float *mean,      /* [C] running     */
+    const float *var,       /* [C] running     */
     const float *bn_invstd, /* [C] forward 存的, NULL 就用 var 重算 */
     float       *d_input,   /* [len * C]       */
     float       *d_gamma,   /* [C]             */
     float       *d_beta,    /* [C]             */
     float        eps,
     int          len,
-    int          C,
-    bool         training);
+    int          C);
 
 /* ============================================================
  * ReLU — y = max(0, x)  (in-place safe)
@@ -118,8 +112,6 @@ void sww_relu_backward(const float *input, const float *d_output,
  * ============================================================ */
 void sww_dropout_forward(const float *input, float *output,
                          float *mask, int size, float rate);
-void sww_dropout_forward_with_mask(const float *input, float *output,
-                                   const float *mask, int size, float inv_keep);
 void sww_dropout_backward(const float *d_output, float *d_input,
                           const float *mask, int size, float inv_keep);
 
