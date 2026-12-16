@@ -37,14 +37,14 @@ uint64_t sww_model_backward_run(
      *   ping_pong_which=1 → dlogits 在 pingpong_A (opposite) */
     sww_runtime_backward_start((float *)dlogits);
 
-    /* ★ 关键: backward 用显式 d_cur/d_next + swap — 和 inline main.c 完全一致
-     *   d_cur  = dOutput from next layer (pingpong)
-     *   d_next = dInput to prev layer   (pingpong, DW 用 += 调用前必须清零)
-     *   layer->rt.output 是 forward buffer, 不用于 backward scratch! ★ */
-    float *d_cur  = g_sww_runtime.ping_pong_which
+    /* ★ backward_start 内部已 memset 两块 pingpong 到零 + 写 dlogits ★
+     * 返回后 dlogits 所在 buffer:
+     *   ping_pong_which=0 → pingpong_A
+     *   ping_pong_which=1 → pingpong_B */
+    float *d_cur  = (g_sww_runtime.ping_pong_which == 0)
                   ? g_sww_runtime.ping_pong_A
                   : g_sww_runtime.ping_pong_B;
-    float *d_next = g_sww_runtime.ping_pong_which
+    float *d_next = (g_sww_runtime.ping_pong_which == 0)
                   ? g_sww_runtime.ping_pong_B
                   : g_sww_runtime.ping_pong_A;
 

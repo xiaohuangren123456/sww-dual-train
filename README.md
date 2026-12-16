@@ -57,7 +57,14 @@ pio run -e sww -t upload
 ```bash
 pio device monitor -b 115200 -p COM9
 ```
-上电或按开发板 `RST` 键后，串口将打印单样本 Forward、Softmax Cross-Entropy Loss、Backward 及各层耗时统计。
+上电或按开发板 `RST` 键后，串口将运行 10 个 Epoch 的端侧 SGD 训练（支持梯度累加与验证集/测试集评估），并输出每轮 `Loss`/`Accuracy`、各层平均耗时及双核负载均衡统计。
+
+### 第五步：单双核日志对比与曲线绘制
+分别在 `ENABLE_DUAL=0`（单核）和 `ENABLE_DUAL=1`（双核）下保存串口日志到 `log/<model>/single.txt` 与 `log/<model>/dual.txt` 后，可运行：
+
+```bash
+python scripts/compare_bench.py log/sww/single.txt log/sww/dual.txt --md log/sww/compare.md --csv log/sww/layers.csv --plot log/sww/training_curves.png
+```
 
 ---
 
@@ -66,8 +73,9 @@ pio device monitor -b 115200 -p COM9
 | 功能 | 文件位置 | 宏名称 | 说明 |
 |---|---|---|---|
 | **单核 / 双核切换** | `lib/sww/include/sww_config.h` | `ENABLE_DUAL` | `0` = 单核，`1` = 双核（改后需重新 build & upload） |
+| **自适应双核门限** | `lib/sww/include/sww_config.h` | `SWW_DUAL_ADAPTIVE` | `1` = 低于 MACs 门限自动回退单核，`0` = 全卷积层强制双核 |
 | **数据布局切换** | `lib/sww/include/sww_layout.h` | `SWW_USE_OPT_LAYOUT` | `1` = `[C, T]` 优化布局，`0` = `[T, C]` 基线布局 |
-| **梯度统计打印** | `src/main.c` | `SWW_VERIFY` | `1` = 打印各层梯度 `mean/std/CRC32`（用于与 PC 对照），`0` = 关闭 |
+| **前向统计输出** | `lib/sww/include/sww_config.h` | `SWW_DEBUG_OUTPUT_STATS` | `1` = 打印各层输出 `mean/std`（验证用），`0` = 关闭 |
 
 ---
 
@@ -75,15 +83,16 @@ pio device monitor -b 115200 -p COM9
 
 ```text
 Dualcore/
-├── src/main.c                  # 程序入口: 初始化 -> Forward -> Loss -> Backward
+├── src/main.c                  # 程序入口: 10-Epoch 梯度累加 SGD 训练 + 验证/测试集评估
 ├── platformio.ini              # PlatformIO 环境配置 ([env:sww])
 ├── partitions.csv              # 8MB Flash 分区表 (factory / model / ds_train / ds_val / ds_test)
 ├── sdkconfig.defaults          # ESP32-S3 + Octal PSRAM 默认配置
-├── lib/
-│   ├── sww/                    # 当前实际使用的核心训练库 (模型/算子/双核/内存管理)
-│   └── sww_espdl/              # 预留的 ESP-DL 对比实验接口骨架 (当前未接入运行)
+├── lib/sww/                    # 核心训练库 (模型/算子/双核调度/内存管理/SGD优化器)
+├── log/sww/                    # 单双核实测日志、加速比对比报告与训练曲线图
 ├── dataset/                    # 打包后的二进制数据集 (train / val / test_packed.bin)
-└── scripts/                    # 数据集烧录脚本、模型导出与 PC 端验证脚本
+├── scripts/                    # 数据集烧录、单双核对比绘图 (compare_bench.py) 及 PC 验证脚本
+├── JSA-D-26-01811 (1).pdf      # 论文原稿
+└── JSA-D-26-01811-reviews.pdf  # 审稿人意见
 ```
 
 ---

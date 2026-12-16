@@ -42,6 +42,6 @@ __pycache__/
 *.pyc
 *.pyo
 
-# ====== Third-party components (handle as git submodule manually) ======
+# ====== Third-party / local reference ======
 components/esp-dsp/
-components/esp-dl/
+pulp/

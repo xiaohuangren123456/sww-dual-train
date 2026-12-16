@@ -35,8 +35,15 @@ typedef enum {
 /* --- Dual-core switch: 1=双核, 0=单核 --- */
 #define ENABLE_DUAL        1
 
+/* --- 自适应双核门限开关: 1=按层MACs阈值自动回退单核, 0=全卷积层强制双核 --- */
+#define SWW_DUAL_ADAPTIVE           1
+#define SWW_DW_FWD_DUAL_MIN_MACS    8000
+#define SWW_DW_BWD_DUAL_MIN_MACS    3000
+#define SWW_PW_FWD_DUAL_MIN_MACS    16384
+#define SWW_PW_BWD_DUAL_MIN_MACS    2048
+
 /* --- Debug: layer output mean/std 打印 --- */
-#define SWW_DEBUG_OUTPUT_STATS  1
+#define SWW_DEBUG_OUTPUT_STATS  0
 
 /* --- Debug: 模块内部 verbose log (layer table / memory report 等) ---
  *   0=静默(仅错误), 1=全部详细输出 */

@@ -1,4 +1,5 @@
 #include "sww_dual.h"
+#include "sww_config.h"
 #include "sww_layout.h"
 #include "sww_ops_opt.h"
 #include "esp_log.h"
@@ -358,8 +359,18 @@ void sww_dual_dw_conv1d_forward(
     uint64_t *c0, uint64_t *c1)
 {
     int split = C / 2;
-    if (split < 1) {
-        sww_dw_conv1d_forward(input, output, weight, in_len, out_len, C, K);
+    long macs = (long)C * out_len * K;
+    if (split < 1
+#if SWW_DUAL_ADAPTIVE
+        || macs < SWW_DW_FWD_DUAL_MIN_MACS
+#endif
+    ) {
+        (void)in_len;
+        sww_dual_arg_t single = { .p1=input, .p2=weight, .o1=output,
+                                  .a=C, .b=K, .c=out_len, .start=0, .end=C };
+        k_dw_fwd(&single);
+        if (c0) *c0 = 0;
+        if (c1) *c1 = 0;
         return;
     }
     dual_call(DUAL_OP_DW_FWD,
@@ -377,9 +388,19 @@ void sww_dual_dw_conv1d_backward(
     uint64_t *c0, uint64_t *c1)
 {
     int split = C / 2;
-    if (split < 1) {
-        sww_dw_conv1d_backward(input, d_output, weight, d_input, d_weight,
-                               in_len, out_len, C, K);
+    long macs = (long)C * out_len * K;
+    if (split < 1
+#if SWW_DUAL_ADAPTIVE
+        || macs < SWW_DW_BWD_DUAL_MIN_MACS
+#endif
+    ) {
+        (void)in_len;
+        sww_dual_arg_t single = { .p1=input, .p2=d_output, .p3=weight,
+                                  .o1=d_input, .o2=d_weight,
+                                  .a=C, .b=K, .c=out_len, .start=0, .end=C };
+        k_dw_bwd(&single);
+        if (c0) *c0 = 0;
+        if (c1) *c1 = 0;
         return;
     }
     dual_call(DUAL_OP_DW_BWD,
@@ -398,8 +419,18 @@ void sww_dual_pw_conv1d_forward(
     uint64_t *c0, uint64_t *c1)
 {
     int split = Co / 2;
-    if (split < 1) {
-        sww_pw_conv1d_forward(input, output, weight, in_len, out_len, Ci, Co);
+    long macs = (long)Ci * Co * out_len;
+    if (split < 1
+#if SWW_DUAL_ADAPTIVE
+        || macs < SWW_PW_FWD_DUAL_MIN_MACS
+#endif
+    ) {
+        (void)in_len;
+        sww_dual_arg_t single = { .p1=input, .p2=weight, .o1=output,
+                                  .a=Ci, .b=Co, .c=out_len, .start=0, .end=Co };
+        k_pw_fwd(&single);
+        if (c0) *c0 = 0;
+        if (c1) *c1 = 0;
         return;
     }
     dual_call(DUAL_OP_PW_FWD,
@@ -417,9 +448,18 @@ void sww_dual_pw_conv1d_backward_weight(
     uint64_t *c0, uint64_t *c1)
 {
     int split = Co / 2;
-    if (split < 1) {
-        sww_pw_conv1d_backward(input, d_output, NULL, NULL, d_weight,
-                               in_len, out_len, Ci, Co);
+    long macs = (long)Ci * Co * out_len;
+    if (split < 1
+#if SWW_DUAL_ADAPTIVE
+        || macs < SWW_PW_BWD_DUAL_MIN_MACS
+#endif
+    ) {
+        (void)in_len; (void)weight;
+        sww_dual_arg_t single = { .p1=input, .p2=d_output, .o1=d_weight,
+                                  .a=Ci, .b=Co, .c=out_len, .start=0, .end=Co };
+        k_pw_bwd_w(&single);
+        if (c0) *c0 = 0;
+        if (c1) *c1 = 0;
         return;
     }
     dual_call(DUAL_OP_PW_BWD_W,
@@ -437,9 +477,18 @@ void sww_dual_pw_conv1d_backward_input(
     uint64_t *c0, uint64_t *c1)
 {
     int split = Ci / 2;
-    if (split < 1) {
-        sww_pw_conv1d_backward(input, d_output, weight, d_input, NULL,
-                               in_len, out_len, Ci, Co);
+    long macs = (long)Ci * Co * out_len;
+    if (split < 1
+#if SWW_DUAL_ADAPTIVE
+        || macs < SWW_PW_BWD_DUAL_MIN_MACS
+#endif
+    ) {
+        (void)input; (void)out_len;
+        sww_dual_arg_t single = { .p1=input, .p2=d_output, .p3=weight, .o1=d_input,
+                                  .a=Ci, .b=Co, .c=in_len, .start=0, .end=Ci };
+        k_pw_bwd_i(&single);
+        if (c0) *c0 = 0;
+        if (c1) *c1 = 0;
         return;
     }
     dual_call(DUAL_OP_PW_BWD_I,

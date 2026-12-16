@@ -183,6 +183,10 @@ uint64_t sww_model_forward_run(
             profile->count++;
         }
 
+#if SWW_DEBUG_OUTPUT_STATS
+        sww_model_forward_dump(li, layer->out_size, layer->name);
+#endif
+
         /* ops 完成后: 存 saved pool + 切 pingpong */
         sww_runtime_forward_end_layer(li);
     }
