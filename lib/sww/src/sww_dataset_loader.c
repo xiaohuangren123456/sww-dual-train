@@ -17,13 +17,13 @@ sww_dataset_t g_ds_train = {0};
 sww_dataset_t g_ds_val   = {0};
 sww_dataset_t g_ds_test  = {0};
 
-/* 每个数据集需要 mmap handle 用于 unmap */
+/* Mmap handles for each dataset partition */
 static esp_partition_mmap_handle_t g_mmap_train = 0;
 static esp_partition_mmap_handle_t g_mmap_val   = 0;
 static esp_partition_mmap_handle_t g_mmap_test  = 0;
 
 /* ============================================================
- * 内部: mmap 一个分区 + 解析 header
+ * Internal: mmap a dataset partition and parse its header
  * ============================================================ */
 
 static esp_err_t load_partition(
@@ -85,7 +85,7 @@ static esp_err_t load_partition(
              (unsigned long)hdr->num_classes,
              (unsigned long)hdr->offset_labels);
 
-    // 检查文件标识
+    // Validate magic header
     if (hdr->magic != SWW_DATASET_MAGIC) {
         ESP_LOGE(TAG, "magic mismatch: got 0x%08" PRIX32 " expected 0x%08X",
                  hdr->magic, SWW_DATASET_MAGIC);
@@ -93,7 +93,7 @@ static esp_err_t load_partition(
         goto fail;
     }
 
-    // 检查数据形状
+    // Validate tensor dimensions
     if (hdr->num_features != NUM_MEL_BINS ||
         hdr->time_frames != NUM_FRAMES ||
         hdr->num_samples == 0 ||
@@ -157,7 +157,7 @@ fail:
 }
 
 /* ============================================================
- * 三个独立加载函数
+ * Public loaders for train, val, and test partitions
  * ============================================================ */
 
 esp_err_t sww_dataset_load_train(void)
@@ -176,7 +176,7 @@ esp_err_t sww_dataset_load_test(void)
 }
 
 /* ============================================================
- * 释放所有 mmap
+ * Unmap all dataset partitions
  * ============================================================ */
 
 void sww_dataset_unload_all(void)

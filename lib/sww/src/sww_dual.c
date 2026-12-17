@@ -1,7 +1,7 @@
 #include "sww_dual.h"
 #include "sww_config.h"
 #include "sww_layout.h"
-#include "sww_ops_opt.h"
+#include "sww_ops.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <stdlib.h>
@@ -23,22 +23,21 @@ typedef enum {
 
 typedef struct {
     dual_op_t    op;
-    int          start, end;           /* 通道范围: [start, end) */
-    int          a, b, c;              /* 通用维度 (Ci/Co/C/K/len 等) */
+    int          start, end;           /* Channel partition range [start, end) */
+    int          a, b, c;              /* Layer dimensions (Ci/Co/C/K/len) */
     const float *p1, *p2, *p3;
     float       *o1, *o2;
-    uint64_t     exec_us;              /* worker 自己写 */
+    uint64_t     exec_us;              /* Core compute duration recorded by worker */
 } sww_dual_arg_t;
 
-/* ---------- 全局 pool ---------- */
+/* ---------- Global worker pool ---------- */
 static SemaphoreHandle_t s_launch[2] = { NULL, NULL };
 static SemaphoreHandle_t s_done[2]   = { NULL, NULL };
 static TaskHandle_t      s_tasks[2]  = { NULL, NULL };
 static sww_dual_arg_t    s_args[2]   = { 0 };
 static volatile bool     s_ready     = false;
 
-/* ---------- Kernels ---------- */
-#if SWW_USE_OPT_LAYOUT
+/* ---------- Kernels ([C, T] channel-first) ---------- */
 
 static void k_dw_fwd(sww_dual_arg_t *w)
 {
@@ -166,89 +165,6 @@ static void k_pw_bwd_i(sww_dual_arg_t *w)
     }
 }
 
-#else /* !SWW_USE_OPT_LAYOUT (baseline [T, C]) */
-
-static void k_dw_fwd(sww_dual_arg_t *w)
-{
-    int C = w->a, K = w->b, out_len = w->c;
-    for (int ch = w->start; ch < w->end; ch++) {
-        const float *x = w->p1 + ch;
-        const float *g = w->p2 + ch * K;
-        float       *y = w->o1 + ch;
-        for (int t = 0; t < out_len; t++) {
-            float s = 0.0f;
-            for (int k = 0; k < K; k++) s += x[(t + k) * C] * g[k];
-            y[t * C] = s;
-        }
-    }
-}
-
-static void k_dw_bwd(sww_dual_arg_t *w)
-{
-    int C = w->a, K = w->b, out_len = w->c;
-    for (int ch = w->start; ch < w->end; ch++) {
-        const float *xi = w->p1 + ch;
-        const float *dout = w->p2 + ch;
-        const float *wg = w->p3 + ch * K;
-        float       *di = w->o1 + ch;
-        float       *dw = w->o2 + ch * K;
-        for (int k = 0; k < K; k++) {
-            float dw_sum = 0.0f;
-            for (int t = 0; t < out_len; t++) {
-                dw_sum += xi[(t + k) * C] * dout[t * C];
-                di[(t + k) * C] += wg[k] * dout[t * C];
-            }
-            dw[k] = dw_sum;
-        }
-    }
-}
-
-static void k_pw_fwd(sww_dual_arg_t *w)
-{
-    int Ci = w->a, Co = w->b, out_len = w->c;
-    for (int oc = w->start; oc < w->end; oc++) {
-        const float *g = w->p2 + oc * Ci;
-        float       *y = w->o1 + oc;
-        for (int t = 0; t < out_len; t++) {
-            const float *x = w->p1 + t * Ci;
-            float s = 0.0f;
-            for (int ic = 0; ic < Ci; ic++) s += x[ic] * g[ic];
-            y[t * Co] = s;
-        }
-    }
-}
-
-static void k_pw_bwd_w(sww_dual_arg_t *w)
-{
-    int Ci = w->a, Co = w->b, out_len = w->c;
-    for (int oc = w->start; oc < w->end; oc++) {
-        float *dw = w->o1 + oc * Ci;
-        for (int ic = 0; ic < Ci; ic++) {
-            float s = 0.0f;
-            for (int t = 0; t < out_len; t++)
-                s += w->p2[t * Co + oc] * w->p1[t * Ci + ic];
-            dw[ic] = s;
-        }
-    }
-}
-
-static void k_pw_bwd_i(sww_dual_arg_t *w)
-{
-    int Ci = w->a, Co = w->b, in_len = w->c;
-    for (int t = 0; t < in_len; t++) {
-        const float *do_row = w->p2 + t * Co;
-        float       *di_row = w->o1 + t * Ci;
-        for (int ic = w->start; ic < w->end; ic++) {
-            float s = 0.0f;
-            for (int oc = 0; oc < Co; oc++)
-                s += do_row[oc] * w->p3[oc * Ci + ic];
-            di_row[ic] = s;
-        }
-    }
-}
-
-#endif /* SWW_USE_OPT_LAYOUT */
-
 /* ---------- Worker task ---------- */
 static void dual_worker(void *pv)
 {
@@ -321,7 +237,7 @@ void sww_dual_deinit(void)
     s_ready = false;
 }
 
-/* ---------- 通用 dispatch ---------- */
+/* ---------- Dispatch helper ---------- */
 static inline void dual_call(dual_op_t op,
                              sww_dual_arg_t a0, sww_dual_arg_t a1,
                              uint64_t *c0_us, uint64_t *c1_us)
@@ -329,7 +245,7 @@ static inline void dual_call(dual_op_t op,
     if (c0_us) *c0_us = 0;
     if (c1_us) *c1_us = 0;
 
-    /* lazy init — 第一次调用自动建 pool */
+    /* Lazy-init worker pool on first call */
     if (!s_ready) {
         if (sww_dual_init() != ESP_OK) {
             ESP_LOGE(TAG, "lazy init FAILED");

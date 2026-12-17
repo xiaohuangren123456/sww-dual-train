@@ -217,18 +217,22 @@ def plot_curves(dual_or_single, out_path: str):
     ax1.legend()
 
     # Accuracy subplot
+    all_accs = list(tr_acc)
     ax2.plot(xs, tr_acc, marker="o", linewidth=2, label="Train Acc")
     if has_val:
         val_acc = [e["val_acc"] for e in eps]
+        all_accs.extend(val_acc)
         ax2.plot(xs, val_acc, marker="s", linewidth=2, linestyle="--", label="Val Acc")
     if dual_or_single["pre_test"]:
+        all_accs.append(dual_or_single["pre_test"][1])
         ax2.scatter([0], [dual_or_single["pre_test"][1]], marker="^", s=70, label="Pre-train Test")
     if dual_or_single["post_test"]:
+        all_accs.append(dual_or_single["post_test"][1])
         ax2.scatter([xs[-1]], [dual_or_single["post_test"][1]], marker="*", s=110, label="Post-train Test")
     ax2.set_title("Accuracy Curve")
     ax2.set_xlabel("Epoch")
     ax2.set_ylabel("Accuracy (%)")
-    ax2.set_ylim(85, 101)
+    ax2.set_ylim(max(0.0, min(all_accs) - 5.0), 101.0)
     ax2.grid(True, linestyle=":", alpha=0.6)
     ax2.legend()
 

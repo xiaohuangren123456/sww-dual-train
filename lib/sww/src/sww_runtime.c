@@ -9,7 +9,7 @@
 
 static const char *TAG = "sww_runtime";
 
-/* 本文件内部 verbose 输出控制 — 见 sww_config.h SWW_DEBUG_VERBOSE */
+/* File-local verbose log control (see SWW_DEBUG_VERBOSE in sww_config.h) */
 #if !SWW_DEBUG_VERBOSE
 #undef  ESP_LOGI
 #define ESP_LOGI( tag, fmt, ... )   do { } while (0)
@@ -18,8 +18,7 @@ static const char *TAG = "sww_runtime";
 sww_runtime_t g_sww_runtime;
 
 /* ============================================================
- * 内部: 释放所有已知分配的块 (不管成功还是部分成功)
- * 把所有指针置 NULL, 防止悬空.
+ * Internal: free all allocated runtime pools and reset pointers
  * ============================================================ */
 static void runtime_release_all(void)
 {
@@ -28,33 +27,33 @@ static void runtime_release_all(void)
     if (rt->ping_pong_A)        { heap_caps_free(rt->ping_pong_A);        rt->ping_pong_A = NULL; }
     if (rt->ping_pong_B)        { heap_caps_free(rt->ping_pong_B);        rt->ping_pong_B = NULL; }
     if (rt->saved_inputs_pool)  { heap_caps_free(rt->saved_inputs_pool);  rt->saved_inputs_pool = NULL; }
-    if (rt->dropout_mask_pool)  { heap_caps_free(rt->dropout_mask_pool);  rt->dropout_mask_pool = NULL; }
     if (rt->gradients_pool)     { heap_caps_free(rt->gradients_pool);     rt->gradients_pool = NULL; }
     if (rt->bn_invstd_pool)     { heap_caps_free(rt->bn_invstd_pool);     rt->bn_invstd_pool = NULL; }
+#if SWW_SRAM_STAGE
+    if (rt->sram_w_buf)         { heap_caps_free(rt->sram_w_buf);         rt->sram_w_buf = NULL; }
+    if (rt->sram_g_buf)         { heap_caps_free(rt->sram_g_buf);         rt->sram_g_buf = NULL; }
+    if (rt->sram_act_buf)       { heap_caps_free(rt->sram_act_buf);       rt->sram_act_buf = NULL; }
+#endif
 
-    /* 同步清理 model graph 里可能的引用 */
     if (g_sww_model.gradients_psram)    { g_sww_model.gradients_psram    = NULL; }
 
-    /* 同时清掉各层 rt.input/output/dropout_mask 等指针 (但不 rt.output,
-     * 因为 output 默认会在 forward_start 里重置). 这里只清我们填过的. */
     if (g_sww_model.layers) {
         for (int i = 0; i < g_sww_model.num_layers; i++) {
             g_sww_model.layers[i].rt.input        = NULL;
-            g_sww_model.layers[i].rt.dropout_mask = NULL;
             g_sww_model.layers[i].rt.bn_invstd    = NULL;
         }
     }
 }
 
 /* ============================================================
- * 初始化
+ * Runtime initialization
  * ============================================================ */
 
 esp_err_t sww_runtime_init(sww_model_graph_t *model)
 {
     ESP_LOGI(TAG, "=== sww_runtime_init ===");
 
-    /* --- 参数校验 --- */
+    /* --- Parameter checks --- */
     if (!model || !model->layers || model->num_layers <= 0) {
         ESP_LOGE(TAG, "invalid model pointer");
         return ESP_ERR_INVALID_ARG;
@@ -64,7 +63,7 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* --- 幂等保护 --- */
+    /* --- Idempotency guard --- */
     if (g_sww_runtime.ping_pong_A || g_sww_runtime.saved_inputs_pool) {
         ESP_LOGW(TAG, "runtime already initialized, deinit first");
         sww_runtime_deinit();
@@ -72,11 +71,11 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
 
     memset(&g_sww_runtime, 0, sizeof(g_sww_runtime));
 
-    /* ---------- Phase 1: 遍历所有层, 计算各 pool 大小 + 尺寸链式校验 ---------- */
+    /* ---------- Phase 1: Compute pool sizes & validate layer chain ---------- */
     int num_layers = model->num_layers;
 
-    /* 临时 offset 数组 (内部 SRAM, 够用) */
-    typedef struct { size_t saved_off; size_t mask_off; } layer_offset_t;
+    /* Temporary offset array in internal SRAM */
+    typedef struct { size_t saved_off; } layer_offset_t;
     layer_offset_t *offsets = heap_caps_malloc(num_layers * sizeof(layer_offset_t),
                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!offsets) {
@@ -84,51 +83,59 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
         return ESP_ERR_NO_MEM;
     }
 
-    size_t saved_total     = 0;  /* 每层 in_size 的累加 (floats) */
-    size_t mask_total      = 0;  /* Dropout 层的 out_size 累加 (floats) — 只有 Dropout 层需要 mask */
-    size_t bn_invstd_total = 0;  /* BN 层 C 值累加 (floats) — 每层 BN 需要 [C] floats */
+    size_t saved_total     = 0;  /* Sum of in_size across all layers (floats) */
+    size_t bn_invstd_total = 0;  /* Sum of C across all BN layers (floats) */
     int    num_bn_layers   = 0;
     int    max_out         = 0;
+#if SWW_SRAM_STAGE
+    size_t max_w_elems     = 0;
+    size_t max_g_elems     = 0;
+#endif
 
     for (int i = 0; i < num_layers; i++) {
         sww_layer_t *l = &model->layers[i];
 
         offsets[i].saved_off = saved_total;
-        offsets[i].mask_off  = mask_total;   /* 非 Dropout 层偏移量保留 (指针计算时用到, 但不 malloc) */
 
         saved_total += (size_t)l->in_size;
-        if (l->type == OP_DROPOUT) {
-            mask_total += (size_t)l->out_size;
-        }
         if (l->type == OP_BN) {
             bn_invstd_total += (size_t)l->p.bn.C;
             num_bn_layers++;
         }
 
         if (l->out_size > max_out) max_out = l->out_size;
+#if SWW_SRAM_STAGE
+        size_t w_elems = 0, g_elems = 0;
+        switch (l->type) {
+        case OP_DW: w_elems = (size_t)l->p.dw.C * l->p.dw.K; g_elems = w_elems; break;
+        case OP_PW: w_elems = (size_t)l->p.pw.Ci * l->p.pw.Co; g_elems = w_elems; break;
+        case OP_BN: w_elems = (size_t)l->p.bn.C * 5; g_elems = (size_t)l->p.bn.C * 2; break;
+        case OP_FC: w_elems = (size_t)l->p.fc.Ci * l->p.fc.Co + l->p.fc.Co; g_elems = w_elems; break;
+        default: break;
+        }
+        if (w_elems > max_w_elems) max_w_elems = w_elems;
+        if (g_elems > max_g_elems) max_g_elems = g_elems;
+#endif
 
         ESP_LOGI(TAG, "  [%2d] %-8s type=%-4d in=%-6d out=%-6d",
                  i, l->name, (int)l->type, l->in_size, l->out_size);
     }
 
-    /* --- 尺寸链式校验 --- */
+    /* --- Layer dimension chain validation --- */
     bool chain_ok = true;
 
-    /* 首层 in_size == INPUT_LEN */
     if (model->layers[0].in_size != INPUT_LEN) {
         ESP_LOGE(TAG, "CHECK FAIL: layer[0].in_size=%d != INPUT_LEN=%d",
                  model->layers[0].in_size, INPUT_LEN);
         chain_ok = false;
     }
 
-    /* 末层 out_size == NUM_CLASSES */
     if (model->layers[num_layers - 1].out_size != NUM_CLASSES) {
         ESP_LOGE(TAG, "CHECK FAIL: last_layer.out_size=%d != NUM_CLASSES=%d",
                  model->layers[num_layers - 1].out_size, NUM_CLASSES);
         chain_ok = false;
     }
 
-    /* 层间: layers[i].out_size == layers[i+1].in_size */
     for (int i = 0; i < num_layers - 1; i++) {
         if (model->layers[i].out_size != model->layers[i + 1].in_size) {
             ESP_LOGE(TAG, "CHECK FAIL: layer[%d].out_size=%d != layer[%d].in_size=%d",
@@ -139,29 +146,36 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     }
 
     if (!chain_ok) {
-        ESP_LOGE(TAG, "尺寸链式校验失败, abort");
+        ESP_LOGE(TAG, "dimension chain check failed, abort");
         heap_caps_free(offsets);
         return ESP_ERR_INVALID_SIZE;
     }
-    ESP_LOGI(TAG, "尺寸链式校验 OK");
+    ESP_LOGI(TAG, "dimension chain check OK");
 
-    /* --- 计算各块 bytes --- */
-    size_t pp_bytes      = (size_t)max_out      * sizeof(float);
-    size_t saved_bytes   = saved_total          * sizeof(float);
-    size_t mask_bytes    = mask_total           * sizeof(float);   /* 只有 Dropout 层 */
-    size_t bn_invstd_bytes = bn_invstd_total    * sizeof(float);   /* BN backward 用 */
-    size_t grad_bytes    = model->weights_total_bytes;             /* 已是 bytes */
-    size_t runtime_bytes = pp_bytes * 2 + saved_bytes + mask_bytes
-                         + bn_invstd_bytes
-                         + grad_bytes;
+    /* --- Compute byte sizes --- */
+    size_t pp_bytes        = (size_t)max_out    * sizeof(float);
+    size_t saved_bytes     = saved_total        * sizeof(float);
+    size_t bn_invstd_bytes = bn_invstd_total    * sizeof(float);
+#if SWW_SRAM_STAGE
+    size_t grad_bytes      = 0;
+    size_t sram_w_bytes    = max_w_elems        * sizeof(float);
+    size_t sram_g_bytes    = max_g_elems        * sizeof(float);
+    size_t sram_act_bytes  = pp_bytes;
+    size_t runtime_bytes   = pp_bytes * 2 + saved_bytes
+                           + bn_invstd_bytes
+                           + sram_w_bytes + sram_g_bytes + sram_act_bytes;
+#else
+    size_t grad_bytes      = model->weights_total_bytes;
+    size_t runtime_bytes   = pp_bytes * 2 + saved_bytes
+                           + bn_invstd_bytes
+                           + grad_bytes;
+#endif
 
     ESP_LOGI(TAG, "Phase1 totals:");
     ESP_LOGI(TAG, "  pingpong each   : %d floats = %lu bytes",
              max_out, (unsigned long)pp_bytes);
     ESP_LOGI(TAG, "  saved_inputs    : %lu floats = %lu bytes",
              (unsigned long)saved_total, (unsigned long)saved_bytes);
-    ESP_LOGI(TAG, "  dropout_mask    : %lu floats = %lu bytes  (only Dropout layers)",
-             (unsigned long)mask_total, (unsigned long)mask_bytes);
     ESP_LOGI(TAG, "  bn_invstd       : %lu floats = %lu bytes  (%lu BN layers)",
              (unsigned long)bn_invstd_total, (unsigned long)bn_invstd_bytes,
              (unsigned long)num_bn_layers);
@@ -170,13 +184,12 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     ESP_LOGI(TAG, "  runtime TOTAL   : %lu bytes (%.1f KB)",
              (unsigned long)runtime_bytes, runtime_bytes / 1024.0f);
 
-    /* ---------- Phase 2: 分配 ---------- */
+    /* ---------- Phase 2: Allocate buffers ---------- */
 
-    /* --- 先分配内部 SRAM pingpong --- */
-    /* 分配前先看内部 SRAM 有多少可用, 提前报出 */
+    /* Internal SRAM ping-pong buffers */
     multi_heap_info_t internal_before;
     heap_caps_get_info(&internal_before, MALLOC_CAP_INTERNAL);
-    ESP_LOGI(TAG, "内部 SRAM before alloc: free=%lu, max_contig=%lu",
+    ESP_LOGI(TAG, "Internal SRAM before alloc: free=%lu, max_contig=%lu",
              (unsigned long)internal_before.total_free_bytes,
              (unsigned long)internal_before.largest_free_block);
 
@@ -205,15 +218,30 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
         goto fail;
     }
 
+#if SWW_SRAM_STAGE
+    g_sww_runtime.sram_w_buf = heap_caps_aligned_alloc(16, sram_w_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_sww_runtime.sram_g_buf = heap_caps_aligned_alloc(16, sram_g_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_sww_runtime.sram_act_buf = heap_caps_aligned_alloc(16, sram_act_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!g_sww_runtime.sram_w_buf || !g_sww_runtime.sram_g_buf || !g_sww_runtime.sram_act_buf) {
+        ESP_LOGE(TAG, "SRAM staging alloc FAILED (w=%lu, g=%lu, act=%lu)",
+                 (unsigned long)sram_w_bytes, (unsigned long)sram_g_bytes,
+                 (unsigned long)sram_act_bytes);
+        goto fail;
+    }
+    g_sww_runtime.sram_w_bytes   = sram_w_bytes;
+    g_sww_runtime.sram_g_bytes   = sram_g_bytes;
+    g_sww_runtime.sram_act_bytes = sram_act_bytes;
+#endif
+
     multi_heap_info_t internal_after;
     heap_caps_get_info(&internal_after, MALLOC_CAP_INTERNAL);
     g_sww_runtime.peak_internal_bytes = internal_after.total_allocated_bytes;
-    ESP_LOGI(TAG, "内部 SRAM after pingpong: used=%lu, free=%lu, max_contig=%lu",
+    ESP_LOGI(TAG, "Internal SRAM after pingpong: used=%lu, free=%lu, max_contig=%lu",
              (unsigned long)internal_after.total_allocated_bytes,
              (unsigned long)internal_after.total_free_bytes,
              (unsigned long)internal_after.largest_free_block);
 
-    /* --- PSRAM 块 --- */
+    /* PSRAM pools */
     g_sww_runtime.saved_inputs_pool = heap_caps_malloc(saved_bytes, MALLOC_CAP_SPIRAM);
     if (!g_sww_runtime.saved_inputs_pool) {
         ESP_LOGE(TAG, "saved_inputs_pool PSRAM alloc failed");
@@ -221,34 +249,23 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
     }
     memset(g_sww_runtime.saved_inputs_pool, 0, saved_bytes);
 
-    g_sww_runtime.dropout_mask_pool = heap_caps_malloc(mask_bytes, MALLOC_CAP_SPIRAM);
-    if (!g_sww_runtime.dropout_mask_pool) {
-        ESP_LOGE(TAG, "dropout_mask_pool PSRAM alloc failed");
-        goto fail;
-    }
-    memset(g_sww_runtime.dropout_mask_pool, 0, mask_bytes);
-
-    /* gradients: 与 weights 同数量的 floats, 直接按 bytes malloc */
+#if !SWW_SRAM_STAGE
     g_sww_runtime.gradients_pool = heap_caps_malloc(grad_bytes, MALLOC_CAP_SPIRAM);
     if (!g_sww_runtime.gradients_pool) {
         ESP_LOGE(TAG, "gradients_pool PSRAM alloc failed");
         goto fail;
     }
     memset(g_sww_runtime.gradients_pool, 0, grad_bytes);
+#endif
 
-    /* --- 真实大小统计 (所有 Phase 分配完后统一填) --- */
-    g_sww_runtime.ping_pong_size          = max_out;
+    /* Record pool sizes */
+    g_sww_runtime.ping_pong_size           = max_out;
     g_sww_runtime.total_saved_inputs_bytes = saved_bytes;
-    g_sww_runtime.total_mask_bytes         = mask_bytes;
     g_sww_runtime.total_gradients_bytes    = grad_bytes;
-    /* total_runtime_bytes 在 Phase1 已算好 (含 pp×2 + saved + mask + bn_invstd + grad) */
-    g_sww_runtime.total_runtime_bytes     = runtime_bytes;
+    g_sww_runtime.total_runtime_bytes      = runtime_bytes;
 
-    /* ---------- Phase 3: 填充每层 rt 指针 ---------- */
+    /* ---------- Phase 3: Bind per-layer runtime pointers ---------- */
 
-    /* BN bn_invstd: backward 需要. 给每层分配 [C] floats,
-     * forward 训练/推理都写进去, backward 优先用它.
-     * Phase1 已经算好 bn_invstd_total, 直接用. */
     if (bn_invstd_total > 0) {
         float *bn_invstd_pool = heap_caps_calloc(
             bn_invstd_total, sizeof(float), MALLOC_CAP_SPIRAM);
@@ -257,21 +274,14 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
             goto fail;
         }
         g_sww_runtime.bn_invstd_pool = bn_invstd_pool;
-        /* 在 Phase 3 循环里逐层填指针 */
     }
 
     for (int i = 0; i < num_layers; i++) {
         sww_layer_t *l = &model->layers[i];
 
-        /* saved_input: backward 时从这里读 forward 输入 */
         l->rt.input = g_sww_runtime.saved_inputs_pool + offsets[i].saved_off;
 
-        /* dropout_mask: 训练时随机生成 0/1, backward 时 d_output × mask */
-        l->rt.dropout_mask = g_sww_runtime.dropout_mask_pool + offsets[i].mask_off;
-
-        /* BN bn_invstd: 指到 Phase 2.5 分配好的 pool */
         if (l->type == OP_BN && g_sww_runtime.bn_invstd_pool) {
-            /* 按前面算的累计偏移: 再扫一遍填指针 (简单, 因为只有 4 层 BN) */
             size_t off = 0;
             for (int j = 0; j <= i; j++) {
                 if (model->layers[j].type == OP_BN && j < i)
@@ -282,17 +292,14 @@ esp_err_t sww_runtime_init(sww_model_graph_t *model)
             l->rt.bn_invstd = NULL;
         }
 
-        /* output 默认 ping_pong_A, forward_start 会重置首层, 后续每层 forward_end_layer 会切换 */
         l->rt.output = g_sww_runtime.ping_pong_A;
     }
 
-    /* ---------- Phase 4: 回写 gradients 指针到 model graph ---------- */
+    /* ---------- Phase 4: Expose gradients pool to model graph ---------- */
     model->gradients_psram = g_sww_runtime.gradients_pool;
 
-    /* 清理临时数组 */
     heap_caps_free(offsets);
 
-    /* 打印最终状态 */
     sww_runtime_dump_info();
     return ESP_OK;
 
@@ -305,7 +312,7 @@ fail:
 }
 
 /* ============================================================
- * Forward 开始
+ * Forward start: stage sample into layer 0 saved_input & reset ping-pong
  * ============================================================ */
 
 void sww_runtime_forward_start(const float *input_sample, int input_len)
@@ -313,31 +320,20 @@ void sww_runtime_forward_start(const float *input_sample, int input_len)
     sww_runtime_t *rt = &g_sww_runtime;
     sww_model_graph_t *m = &g_sww_model;
 
-#if SWW_USE_OPT_LAYOUT
-    /* 输入样本 [T, C] 重排为通道优先 [C, T] 存入 DW0 saved_input (零额外内存拷贝) */
+    /* Rearrange [T, C] input sample to channel-first [C, T] into layer 0 saved_input */
     (void)input_len;
     sww_layout_rearrange_TC_to_CT(input_sample, m->layers[0].rt.input,
                                   NUM_FRAMES, NUM_MEL_BINS);
-#else
-    /* 样本 memcpy 到 DW0 saved_input 区域 (backward 要用) */
-    memcpy(m->layers[0].rt.input, input_sample,
-           (size_t)input_len * sizeof(float));
-#endif
 
-    /* DW0 output = ping_pong_B
-     * (因为 DW0 是第一层, 我们让奇数层写 B, 偶数层写 A) */
+    /* Layer 0 writes to ping_pong_B; subsequent layers alternate B <-> A */
     m->layers[0].rt.output = rt->ping_pong_B;
 
-    rt->ping_pong_which = 1;  /* 当前最新 output 在 B (index 1) */
+    rt->ping_pong_which = 1;
 }
 
 /* ============================================================
- * Forward **当前层 ops 执行完毕后**调用:
- *   1) 把 cur.output (pingpong) 存到 cur.input (saved pool) — backward 用
- *   2) 把 next.input 指到 cur.output — forward 链条直接用 pingpong, 不走 saved pool
- *   3) pingpong swap: next.output = 另一半
- *
- * ⚠️ 调用时机: **必须在 cur 层的 ops forward 之后, next 层的 ops forward 之前**
+ * Forward end-of-layer: flip ping-pong output buffer for next layer
+ * Must be called after layer_idx forward and before layer_idx+1 forward.
  * ============================================================ */
 
 void sww_runtime_forward_end_layer(int layer_idx)
@@ -345,52 +341,36 @@ void sww_runtime_forward_end_layer(int layer_idx)
     sww_runtime_t *rt = &g_sww_runtime;
     sww_model_graph_t *m = &g_sww_model;
 
-    if (layer_idx + 1 >= m->num_layers) return;  /* 最后一层不用再传 */
+    if (layer_idx + 1 >= m->num_layers) return;
 
-    sww_layer_t *cur  = &m->layers[layer_idx];
     sww_layer_t *next = &m->layers[layer_idx + 1];
 
-    /* 切 pingpong: 下一层 output = 另一块 pingpong.
-     * 注意: 不再覆盖 next->rt.input — 它永远是 saved pool 指针,
-     *       backward 要从它读 forward 输入!
-     *       forward 链条的 input 来源由 main loop 里显式决定 (fwd_input_src). */
     rt->ping_pong_which ^= 1;
     next->rt.output = (rt->ping_pong_which == 0)
         ? rt->ping_pong_A : rt->ping_pong_B;
 }
 
 /* ============================================================
- * Backward 开始
+ * Backward start: zero ping-pong buffers & seed dlogits
  * ============================================================ */
 
 void sww_runtime_backward_start(float *dlogits /* [NUM_CLASSES] */)
 {
     sww_runtime_t *rt = &g_sww_runtime;
 
-    /* 🔥 关键: 两块 pingpong 必须清零 — DW backward dInput 用 += 跨时间步累加,
-     * 不清零会把 forward 残留的脏值加进梯度, 从 DW3 一路污染到 DW0 */
+    /* Zero both ping-pong buffers because DW backward accumulates into d_input (+=) */
     size_t pp_bytes = (size_t)rt->ping_pong_size * sizeof(float);
     memset(rt->ping_pong_A, 0, pp_bytes);
     memset(rt->ping_pong_B, 0, pp_bytes);
 
-    /* dlogits = dLoss/dLogits, 由 softmax+CE 合并算子产出.
-     * 我们把它写到 "forward 最后一层 output 所在的那块 pingpong".
-     * backward 遍历从末层开始, 每层算子:
-     *   d_output = 某块 pingpong 上的梯度 (从下一层算子拿到)
-     *   input    = saved_inputs_pool 里该层 forward 的输入
-     *   d_input  = 另一块 pingpong (写回)
-     *   dW, db   = 写到 gradients_pool 对应位置 */
-
+    /* Copy dlogits into the ping-pong buffer holding the final forward output */
     float *target = (rt->ping_pong_which == 0)
         ? rt->ping_pong_A : rt->ping_pong_B;
     memcpy(target, dlogits, NUM_CLASSES * sizeof(float));
-
-    /* backward 逐层处理完后, d_input 会写到另一块. */
 }
 
 /* ============================================================
- * 释放
- * 安全处理部分初始化状态, 多次调用无影响
+ * Deinit: release all pools safely
  * ============================================================ */
 
 void sww_runtime_deinit(void)
@@ -401,7 +381,7 @@ void sww_runtime_deinit(void)
 }
 
 /* ============================================================
- * Dump — 内存统计 + 调试信息
+ * Dump runtime memory statistics
  * ============================================================ */
 
 void sww_runtime_dump_info(void)
@@ -409,11 +389,9 @@ void sww_runtime_dump_info(void)
     sww_runtime_t *rt = &g_sww_runtime;
     sww_model_graph_t *m = &g_sww_model;
 
-    /* 内部 SRAM 当前状态 */
     multi_heap_info_t sram_info;
     heap_caps_get_info(&sram_info, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
-    /* PSRAM 当前状态 */
     multi_heap_info_t psram_info;
     heap_caps_get_info(&psram_info, MALLOC_CAP_SPIRAM);
 
@@ -436,8 +414,6 @@ void sww_runtime_dump_info(void)
              (unsigned long)m->weights_total_bytes, m->weights_psram);
     ESP_LOGI(TAG, "  [saved_inputs]   %-12lu bytes   ptr=%p",
              (unsigned long)rt->total_saved_inputs_bytes, rt->saved_inputs_pool);
-    ESP_LOGI(TAG, "  [dropout_mask]   %-12lu bytes   ptr=%p",
-             (unsigned long)rt->total_mask_bytes, rt->dropout_mask_pool);
     ESP_LOGI(TAG, "  [gradients]      %-12lu bytes   ptr=%p",
              (unsigned long)rt->total_gradients_bytes, rt->gradients_pool);
     ESP_LOGI(TAG, "  PSRAM used       %-12lu bytes  (free=%lu, max_contig=%lu)",
@@ -445,7 +421,7 @@ void sww_runtime_dump_info(void)
              (unsigned long)psram_info.total_free_bytes,
              (unsigned long)psram_info.largest_free_block);
     ESP_LOGI(TAG, "====================================================");
-    ESP_LOGI(TAG, "  runtime total    %-12lu bytes  (不含 weights)",
+    ESP_LOGI(TAG, "  runtime total    %-12lu bytes  (excl. weights)",
              (unsigned long)rt->total_runtime_bytes);
     ESP_LOGI(TAG, "  weights          %-12lu bytes",
              (unsigned long)m->weights_total_bytes);

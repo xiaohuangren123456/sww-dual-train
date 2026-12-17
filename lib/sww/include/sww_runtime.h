@@ -2,74 +2,62 @@
 #define SWW_RUNTIME_H
 
 #include <stdint.h>
-#include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
 #include "sww_config.h"
-#include "sww_model_loader.h"   /* sww_layer_t / sww_model_graph_t 在这里 */
+#include "sww_model_loader.h"
 
 typedef struct {
-    /* forward 输出 + backward d_output/d_input 循环使用 */
+    /* Ping-pong buffers in internal SRAM shared across forward and backward */
     float *ping_pong_A;
     float *ping_pong_B;
-    int    ping_pong_size;      /* = max(layers[i].out_size) */
-    int    ping_pong_which;     /* 当前"谁是最新的" (0=A, 1=B) */
+    int    ping_pong_size;      /* Element count per ping-pong buffer */
+    int    ping_pong_which;     /* Active buffer index (0=A, 1=B) */
 
-    /* 每层 saved_input 独立区域, backward 按逆序消费
-     * saved_inputs_pool + 每层 saved_offset (runtime_init 时算好) */
+    /* Per-layer saved inputs pool for backward pass */
     float *saved_inputs_pool;
 
-    /* Dropout mask (训练 only, 每层和 output 同长度) */
-    float *dropout_mask_pool;
-
-    /* 梯度, 和 model->weights_psram 1:1 顺序对应 */
+    /* Gradients buffer matching weights_psram layout 1:1 */
     float *gradients_pool;
 
-    /* BN layer 每层 [C] floats, 存本次 forward 的 invstd (backward 要用).
-     * 训练/推理 forward 都写它, 不修改 mean/var 数组 (保护 running stats). */
+    /* Per-channel 1/sqrt(var + eps) cache for BN backward */
     float *bn_invstd_pool;
 
-    /* 统计 (debug, 都是真实分配的字节数) */
-    size_t total_saved_inputs_bytes;   /* saved_inputs_pool 真实 bytes */
-    size_t total_mask_bytes;            /* dropout_mask_pool 真实 bytes */
-    size_t total_gradients_bytes;       /* gradients_pool 真实 bytes */
-    size_t total_runtime_bytes;         /* runtime 全部真实 bytes (不含 weights) */
+#if SWW_SRAM_STAGE
+    /* Reusable internal SRAM staging buffers for per-layer compute */
+    float *sram_w_buf;
+    float *sram_g_buf;
+    float *sram_act_buf;
+    size_t sram_w_bytes;
+    size_t sram_g_bytes;
+    size_t sram_act_bytes;
+#endif
 
-    /* 训练期统计 */
-    size_t peak_internal_bytes;         /* 初始化后内部 SRAM used peak */
+    /* Allocated byte sizes */
+    size_t total_saved_inputs_bytes;
+    size_t total_gradients_bytes;
+    size_t total_runtime_bytes;
+
+    /* Peak internal SRAM usage after init */
+    size_t peak_internal_bytes;
 } sww_runtime_t;
 
 extern sww_runtime_t g_sww_runtime;
 
-/* ============================================================
- * API
- * ============================================================ */
-
-/* 一次性分配所有 runtime buffer, 填充每层 rt 指针 (input/dropout_mask/output 默认指向).
- * model: model_loader_init() 已经填好 layers[].type / in_size / out_size / p.* 指针. */
+/* Allocate all runtime buffers and bind per-layer rt pointers */
 esp_err_t sww_runtime_init(sww_model_graph_t *model);
 
-/* 释放所有 runtime buffer, 同步清理 model->gradients_psram */
-void sww_runtime_deinit(void);
+/* Free all runtime buffers and clear model->gradients_psram */
+void      sww_runtime_deinit(void);
 
-/* ---------- forward 流程控制 ---------- */
-
-/* forward 开始:
- *   - 把 input_sample memcpy 到 DW0 的 saved_input 区域
- *   - 初始化 pingpong (DW0 output 写到 ping_pong_B)
- *   - 后续每层 forward 算子直接 layers[i].rt.input 读, layers[i].rt.output 写 */
+/* Forward flow helpers */
 void sww_runtime_forward_start(const float *input_sample, int input_len);
-
-/* forward 每层结束后调用:
- *   - 把当前层 output memcpy → 下一层 saved_input
- *   - 下一层 output = 另一个 pingpong */
 void sww_runtime_forward_end_layer(int layer_idx);
 
-/* ---------- backward 流程控制 ---------- */
+/* Backward flow setup: clears ping-pong buffers and writes dlogits */
+void sww_runtime_backward_start(float *dlogits);
 
-/* backward 开始: 把 dLoss/dLogits 拷到 Softmax 层 rt.input 所在的 pingpong 位置 */
-void sww_runtime_backward_start(float *dlogits /* [NUM_CLASSES] */);
-
-/* ---------- 调试 ---------- */
+/* Print SRAM/PSRAM allocation summary */
 void sww_runtime_dump_info(void);
 
 #endif /* SWW_RUNTIME_H */

@@ -17,8 +17,8 @@ static const char *TAG = "sww_model_loader";
 sww_model_graph_t g_sww_model;
 
 /* ============================================================
- * 权重元素总数 (用于 final 校验 + runtime 梯度分配)
- * 注意: 这里是 float 元素数, NOT bytes
+ * Total weight elements (for final validation & runtime gradient pool)
+ * Note: count is in float elements, NOT bytes
  * ============================================================ */
 #define NUM_WEIGHT_ELEMS \
     (DW0_C * DW0_K + PW0_Ci * PW0_Co  + BN0_C * 4 + \
@@ -28,12 +28,12 @@ sww_model_graph_t g_sww_model;
      FC_IN * FC_OUT + FC_OUT)
 
 /* ============================================================
- * 初始化
+ * Initialization
  * ============================================================ */
 
 esp_err_t sww_model_loader_init(void)
 {
-    /* --- 幂等保护: 已初始化则先清理 --- */
+    /* --- Idempotency guard: clean up if already initialized --- */
     if (g_sww_model.weights_psram || g_sww_model.layers) {
         ESP_LOGW(TAG, "already initialized, deinit first");
         sww_model_loader_deinit();
@@ -41,7 +41,7 @@ esp_err_t sww_model_loader_init(void)
 
     ESP_LOGI(TAG, "=== sww_model_loader_init ===");
 
-    /* --- 1. 一次性分配所有权重空间 (PSRAM) --- */
+    /* --- 1. Allocate contiguous PSRAM buffer for all weights --- */
     size_t total_bytes = NUM_WEIGHT_ELEMS * sizeof(float);
     ESP_LOGI(TAG, "weight elems=%lu, bytes=%lu (%.1f KB)",
              (unsigned long)NUM_WEIGHT_ELEMS,
@@ -55,7 +55,7 @@ esp_err_t sww_model_loader_init(void)
     }
     memset(weights, 0, total_bytes);
 
-    /* --- 2. 分配 layer 表 --- */
+    /* --- 2. Allocate layer table --- */
     sww_layer_t *layers = heap_caps_calloc(NUM_SWW_LAYERS_MAX,
                                             sizeof(sww_layer_t),
                                             MALLOC_CAP_SPIRAM);
@@ -65,9 +65,8 @@ esp_err_t sww_model_loader_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    /* --- 3. 逐层 memcpy + 填指针 (完全同步, 按 layer 顺序) --- */
-    /* g_w: float element cursor (NOT bytes).
-     * dst[g_w] 就是下一段权重的起始位置. */
+    /* --- 3. Copy weights per layer and bind pointers in layer order --- */
+    /* g_w: float element cursor (NOT bytes); dst[g_w] is next layer's weight offset. */
     size_t g_w = 0;
     int    li  = 0;  /* layer index */
 
@@ -119,18 +118,9 @@ esp_err_t sww_model_loader_init(void)
     layers[li].p.bn.C = BN0_C;
     li++;
 
-    /* ---- ReLU0: 无权重, in_size=out_size=BN0 out ---- */
+    /* ---- ReLU0: no weights, in_size=out_size=BN0 out ---- */
     layers[li].type = OP_RELU;
     snprintf(layers[li].name, MAX_LAYER_NAME, "ReLU0");
-    layers[li].in_len  = BN0_LEN;
-    layers[li].out_len = BN0_LEN;
-    layers[li].in_size  = BN0_LEN * BN0_C;
-    layers[li].out_size = BN0_LEN * BN0_C;
-    li++;
-
-    /* ---- Dropout0: eval=identity, training 用 dropout_mask ---- */
-    layers[li].type = OP_DROPOUT;
-    snprintf(layers[li].name, MAX_LAYER_NAME, "Dropout0");
     layers[li].in_len  = BN0_LEN;
     layers[li].out_len = BN0_LEN;
     layers[li].in_size  = BN0_LEN * BN0_C;
@@ -191,15 +181,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = BN1_LEN * BN1_C;
     li++;
 
-    /* ---- Dropout1 ---- */
-    layers[li].type = OP_DROPOUT;
-    snprintf(layers[li].name, MAX_LAYER_NAME, "Dropout1");
-    layers[li].in_len  = BN1_LEN;
-    layers[li].out_len = BN1_LEN;
-    layers[li].in_size  = BN1_LEN * BN1_C;
-    layers[li].out_size = BN1_LEN * BN1_C;
-    li++;
-
     /* ---- DW2: C=128, K=10 (1280 elems) ---- */
     memcpy(weights + g_w, dw2_w, DW2_C * DW2_K * sizeof(float));
     layers[li].type = OP_DW;
@@ -248,15 +229,6 @@ esp_err_t sww_model_loader_init(void)
     /* ---- ReLU2 ---- */
     layers[li].type = OP_RELU;
     snprintf(layers[li].name, MAX_LAYER_NAME, "ReLU2");
-    layers[li].in_len  = BN2_LEN;
-    layers[li].out_len = BN2_LEN;
-    layers[li].in_size  = BN2_LEN * BN2_C;
-    layers[li].out_size = BN2_LEN * BN2_C;
-    li++;
-
-    /* ---- Dropout2 ---- */
-    layers[li].type = OP_DROPOUT;
-    snprintf(layers[li].name, MAX_LAYER_NAME, "Dropout2");
     layers[li].in_len  = BN2_LEN;
     layers[li].out_len = BN2_LEN;
     layers[li].in_size  = BN2_LEN * BN2_C;
@@ -317,15 +289,6 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = BN3_LEN * BN3_C;
     li++;
 
-    /* ---- Dropout3 ---- */
-    layers[li].type = OP_DROPOUT;
-    snprintf(layers[li].name, MAX_LAYER_NAME, "Dropout3");
-    layers[li].in_len  = BN3_LEN;
-    layers[li].out_len = BN3_LEN;
-    layers[li].in_size  = BN3_LEN * BN3_C;
-    layers[li].out_size = BN3_LEN * BN3_C;
-    li++;
-
     /* ---- FC: Ci=32, Co=3 (96 + 3 = 99 elems) ---- */
     memcpy(weights + g_w, fc_w, FC_OUT * FC_IN * sizeof(float));
     layers[li].type = OP_FC;
@@ -341,7 +304,7 @@ esp_err_t sww_model_loader_init(void)
     layers[li].p.fc.bias   = weights + g_w;  g_w += FC_OUT;
     li++;
 
-    /* ---- Softmax: 无权重 ---- */
+    /* ---- Softmax: no weights ---- */
     layers[li].type = OP_SOFTMAX;
     snprintf(layers[li].name, MAX_LAYER_NAME, "Softmax");
     layers[li].in_len  = 1;
@@ -350,7 +313,7 @@ esp_err_t sww_model_loader_init(void)
     layers[li].out_size = FC_OUT;
     li++;
 
-    /* --- 4. Final 校验: g_w 必须等于 NUM_WEIGHT_ELEMS --- */
+    /* --- 4. Final check: g_w must match NUM_WEIGHT_ELEMS --- */
     if (g_w != (size_t)NUM_WEIGHT_ELEMS) {
         ESP_LOGE(TAG, "weight elem mismatch: actual=%lu expected=%lu",
                  (unsigned long)g_w, (unsigned long)NUM_WEIGHT_ELEMS);
@@ -359,7 +322,7 @@ esp_err_t sww_model_loader_init(void)
     ESP_LOGI(TAG, "weight memcpy OK: %lu elems = %lu bytes",
              (unsigned long)g_w, (unsigned long)(g_w * sizeof(float)));
 
-    /* --- 5. 写入 model graph --- */
+    /* --- 5. Populate model graph --- */
     g_sww_model.weights_psram     = weights;
     g_sww_model.layers             = layers;
     g_sww_model.num_layers         = li;
@@ -377,9 +340,7 @@ fail:
 }
 
 /* ============================================================
- * 释放
- * 顺序: 先 deinit runtime (释放 gradients, 清 model 里的对应指针)
- *       再 deinit model_loader (释放 weights + layers)
+ * Teardown (call sww_runtime_deinit before sww_model_loader_deinit)
  * ============================================================ */
 void sww_model_loader_deinit(void)
 {
@@ -391,7 +352,7 @@ void sww_model_loader_deinit(void)
         heap_caps_free(g_sww_model.weights_psram);
         g_sww_model.weights_psram = NULL;
     }
-    /* runtime 可能还引用: 置 NULL 防止悬空 */
+    /* Clear runtime reference to avoid dangling pointer */
     g_sww_model.gradients_psram    = NULL;
     g_sww_model.num_layers         = 0;
     g_sww_model.weights_total_bytes = 0;
@@ -409,7 +370,6 @@ static const char *type_name(sww_layer_type_t t)
         case OP_PW:      return "PW";
         case OP_BN:      return "BN";
         case OP_RELU:    return "ReLU";
-        case OP_DROPOUT: return "Dropout";
         case OP_FC:      return "FC";
         case OP_SOFTMAX: return "Softmax";
         default:         return "?";
@@ -435,7 +395,7 @@ void sww_model_dump_info(void)
             case OP_DW:  w_elem = l->p.dw.C * l->p.dw.K;  wp = l->p.dw.weight; break;
             case OP_PW:  w_elem = l->p.pw.Co * l->p.pw.Ci; wp = l->p.pw.weight; break;
             case OP_BN:  w_elem = l->p.bn.gamma ? 4 * 0 : 0;
-                         /* BN: gamma,beta,mean,var 各 [C] */
+                         /* BN: gamma, beta, mean, var [C] each */
                          if (l->p.bn.gamma) w_elem = 4 * ((l->out_size / l->out_len));
                          wp = l->p.bn.gamma; break;
             case OP_FC:  w_elem = l->p.fc.Co * l->p.fc.Ci + l->p.fc.Co; wp = l->p.fc.weight; break;

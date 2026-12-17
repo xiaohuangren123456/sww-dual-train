@@ -1,0 +1,149 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce2820,len:0x170c
+load:0x403c8700,len:0x4
+load:0x403c8704,len:0xec4
+load:0x403cb700,len:0x3170
+entry 0x403c8948
+I (27) boot: ESP-IDF 5.4.0 2nd stage bootloader
+I (27) boot: compile time Dec 17 2026 20:49:30
+I (27) boot: Multicore bootloader
+I (27) boot: chip revision: v0.2
+I (30) boot: efuse block revision: v1.3
+I (33) qio_mode: Enabling default flash chip QIO
+I (38) boot.esp32s3: Boot SPI Speed : 80MHz
+I (42) boot.esp32s3: SPI Mode       : QIO
+I (45) boot.esp32s3: SPI Flash Size : 8MB
+I (49) boot: Enabling RNG early entropy source...
+I (54) boot: Partition Table:
+I (56) boot: ## Label            Usage          Type ST Offset   Length
+I (62) boot:  0 nvs              WiFi data        01 02 00009000 00006000
+I (69) boot:  1 phy_init         RF data          01 01 0000f000 00001000
+I (75) boot:  2 factory          factory app      00 00 00010000 00100000
+I (82) boot:  3 model            Unknown data     01 40 00110000 00100000
+I (88) boot:  4 ds_train         Unknown data     01 42 00210000 00100000
+I (95) boot:  5 ds_val           Unknown data     01 42 00310000 00100000
+I (102) boot:  6 ds_test          Unknown data     01 42 00410000 00100000
+I (108) boot: End of partition table
+I (111) esp_image: segment 0: paddr=00010020 vaddr=3c020020 size=39bd4h (236500) map
+I (154) esp_image: segment 1: paddr=00049bfc vaddr=3fc93500 size=02e6ch ( 11884) load
+I (157) esp_image: segment 2: paddr=0004ca70 vaddr=40374000 size=035a8h ( 13736) load
+I (161) esp_image: segment 3: paddr=00050020 vaddr=42000020 size=1b924h (112932) map
+I (182) esp_image: segment 4: paddr=0006b94c vaddr=403775a8 size=0bec4h ( 48836) load
+I (192) esp_image: segment 5: paddr=00077818 vaddr=600fe100 size=0001ch (    28) load
+I (198) boot: Loaded app from partition at offset 0x10000
+I (198) boot: Disabling RNG early entropy source...
+I (210) octal_psram: vendor id    : 0x0d (AP)
+I (210) octal_psram: dev id       : 0x02 (generation 3)
+I (210) octal_psram: density      : 0x03 (64 Mbit)
+I (212) octal_psram: good-die     : 0x01 (Pass)
+I (216) octal_psram: Latency      : 0x01 (Fixed)
+I (220) octal_psram: VCC          : 0x01 (3V)
+I (225) octal_psram: SRF          : 0x01 (Fast Refresh)
+I (229) octal_psram: BurstType    : 0x01 (Hybrid Wrap)
+I (234) octal_psram: BurstLen     : 0x01 (32 Byte)
+I (239) octal_psram: Readlatency  : 0x02 (10 cycles@Fixed)
+I (244) octal_psram: DriveStrength: 0x00 (1/1)
+I (249) MSPI Timing: PSRAM timing tuning index: 5
+I (253) esp_psram: Found 8MB PSRAM device
+I (256) esp_psram: Speed: 80MHz
+I (259) cpu_start: Multicore app
+I (695) esp_psram: SPI SRAM memory test OK
+I (704) cpu_start: Pro cpu start user code
+I (704) cpu_start: cpu freq: 240000000 Hz
+I (704) app_init: Application information:
+I (704) app_init: Project name:     FlashTrain_Blockwise
+I (709) app_init: App version:      e9fab63-dirty
+I (714) app_init: Compile time:     Dec 17 2026 20:48:20
+I (719) app_init: ELF file SHA256:  261cab553...
+I (723) app_init: ESP-IDF:          5.4.0
+I (727) efuse_init: Min chip rev:     v0.0
+I (731) efuse_init: Max chip rev:     v0.99 
+I (735) efuse_init: Chip rev:         v0.2
+I (738) heap_init: Initializing. RAM available for dynamic allocation:
+I (745) heap_init: At 3FC97B88 len 00051B88 (326 KiB): RAM
+I (750) heap_init: At 3FCE9710 len 00005724 (21 KiB): RAM
+I (755) heap_init: At 3FCF0000 len 00008000 (32 KiB): DRAM
+I (760) heap_init: At 600FE11C len 00001ECC (7 KiB): RTCRAM
+I (766) esp_psram: Adding pool of 8192K of PSRAM memory to heap allocator
+I (773) spi_flash: detected chip: gd
+I (775) spi_flash: flash io: qio
+I (778) sleep_gpio: Configure to isolate all GPIO pins in sleep state
+I (785) sleep_gpio: Enable automatic switching of GPIO sleep configuration
+I (791) main_task: Started on CPU0
+I (821) esp_psram: Reserving pool of 32K of internal memory for DMA/internal allocations
+I (821) main_task: Calling app_main()
+I (841) sww_train: === SINGLE CORE 1-EPOCH SGD TRAINING (RAND_INIT=0, accum=8, lr=0.0010) ===
+I (841) sww_train: accum_grads: 47707 floats (190828 B) in PSRAM
+I (1201) sww_train: Val  eval (pre-train) : val_loss=0.002995 | val_acc=100.00% (20/20)
+I (1551) sww_train: Test eval (pre-train) : test_loss=0.111497 | test_acc= 95.00% (19/20)
+E (5821) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:
+E (5821) task_wdt:  - IDLE0 (CPU 0)
+E (5821) task_wdt: Tasks currently running:
+E (5821) task_wdt: CPU 0: main
+E (5821) task_wdt: CPU 1: IDLE1
+E (5821) task_wdt: Print CPU 0 (current core) backtrace
+
+
+Backtrace: 0x42007BBE:0x3FC94600 0x42007FD4:0x3FC94620 0x40377CE5:0x3FC94650 0x40056F61:0x3FC9A260 0x42002AFE:0x3FC9A270 0x42001CCB:0x3FC9A2C0 0x4201B2BF:0x3FC9A3F0 0x4037B751:0x3FC9A420
+
+I (10581) sww_train: Epoch  1/1 | avg_loss=0.081243 | acc= 97.50% (117/120) | val_loss=0.002995 | val_acc=100.00% (20/20) | wall=8684.22 ms (fwd=2083.75 ms, bwd=6598.14 ms, opt=0.00 ms)
+E (10821) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:
+E (10821) task_wdt:  - IDLE0 (CPU 0)
+E (10821) task_wdt: Tasks currently running:
+E (10821) task_wdt: CPU 0: main
+E (10821) task_wdt: CPU 1: IDLE1
+E (10821) task_wdt: Print CPU 0 (current core) backtrace
+
+
+Backtrace: 0x42007BBE:0x3FC94600 0x42007FD4:0x3FC94620 0x40377CE5:0x3FC94650 0x40056F59:0x3FC9A210 0x420028F9:0x3FC9A220 0x42001888:0x3FC9A270 0x4200206E:0x3FC9A2C0 0x4201B2BF:0x3FC9A3F0 0x4037B751:0x3FC9A420
+
+I (10971) sww_train: Test eval (post-train): test_loss=0.111497 | test_acc= 95.00% (19/20)
+I (10971) sww_train: Training finished: 1 epochs (120 steps), total_wall=9043.61 ms, mean_opt=0.00 us/step
+I (10981) sww_train: ----- FORWARD Mean Layer Timing (SINGLE CORE, steps=120, mean_total=17364.57 us) -----
+I (10991) sww_train: slot li   type     name     mean_wall     mean_c0     mean_c1   imbal_pct
+I (11001) sww_train: ---- ---- -------- ------ ----------- ----------- ----------- -----------
+I (11011) sww_train: 0    0    DW       DW0         121.62        0.00        0.00       0.00%
+I (11011) sww_train: 1    1    PW       PW0         835.68        0.00        0.00       0.00%
+I (11021) sww_train: 2    2    BN       BN0         207.74        0.00        0.00       0.00%
+I (11031) sww_train: 3    3    ReLU     ReLU0        90.62        0.00        0.00       0.00%
+I (11041) sww_train: 4    4    DW       DW1         462.03        0.00        0.00       0.00%
+I (11051) sww_train: 5    5    PW       PW1        2196.52        0.00        0.00       0.00%
+I (11061) sww_train: 6    6    BN       BN1         190.55        0.00        0.00       0.00%
+I (11061) sww_train: 7    7    ReLU     ReLU1        77.74        0.00        0.00       0.00%
+I (11071) sww_train: 8    8    DW       DW2         376.59        0.00        0.00       0.00%
+I (11081) sww_train: 9    9    PW       PW2        5248.00        0.00        0.00       0.00%
+I (11091) sww_train: 10   10   BN       BN2         152.05        0.00        0.00       0.00%
+I (11101) sww_train: 11   11   ReLU     ReLU2        49.01        0.00        0.00       0.00%
+I (11111) sww_train: 12   12   DW       DW3          55.46        0.00        0.00       0.00%
+I (11111) sww_train: 13   13   PW       PW3          89.47        0.00        0.00       0.00%
+I (11121) sww_train: 14   14   BN       BN3          23.67        0.00        0.00       0.00%
+I (11131) sww_train: 15   15   ReLU     ReLU3         1.76        0.00        0.00       0.00%
+I (11141) sww_train: 16   16   FC       FC            3.16        0.00        0.00       0.00%
+I (11151) sww_train: 17   17   Softmax  Softmax        5.08        0.00        0.00       0.00%
+I (11161) sww_train: -------------------------------------------------------------------------------
+I (11171) sww_train: ----- BACKWARD Mean Layer Timing (SINGLE CORE, steps=120, mean_total=54984.48 us) -----
+I (11171) sww_train: slot li   type     name     mean_wall     mean_c0     mean_c1   imbal_pct
+I (11181) sww_train: ---- ---- -------- ------ ----------- ----------- ----------- -----------
+I (11191) sww_train: 0    16   FC       FC            8.92        0.00        0.00       0.00%
+I (11201) sww_train: 1    15   ReLU     ReLU3         2.33        0.00        0.00       0.00%
+I (11211) sww_train: 2    14   BN       BN3           8.21        0.00        0.00       0.00%
+I (11221) sww_train: 3    13   PW       PW3         691.64        0.00        0.00       0.00%
+I (11221) sww_train: 4    12   DW       DW3         256.30        0.00        0.00       0.00%
+I (11231) sww_train: 5    11   ReLU     ReLU2        85.48        0.00        0.00       0.00%
+I (11241) sww_train: 6    10   BN       BN2         111.96        0.00        0.00       0.00%
+I (11251) sww_train: 7    9    PW       PW2       15045.69        0.00        0.00       0.00%
+I (11261) sww_train: 8    8    DW       DW2         942.52        0.00        0.00       0.00%
+I (11271) sww_train: 9    7    ReLU     ReLU1       137.21        0.00        0.00       0.00%
+I (11271) sww_train: 10   6    BN       BN1         164.86        0.00        0.00       0.00%
+I (11281) sww_train: 11   5    PW       PW1       22890.19        0.00        0.00       0.00%
+I (11291) sww_train: 12   4    DW       DW1         737.02        0.00        0.00       0.00%
+I (11301) sww_train: 13   3    ReLU     ReLU0       159.46        0.00        0.00       0.00%
+I (11311) sww_train: 14   2    BN       BN0         188.28        0.00        0.00       0.00%
+I (11321) sww_train: 15   1    PW       PW0        8259.26        0.00        0.00       0.00%
+I (11321) sww_train: 16   0    DW       DW0         165.64        0.00        0.00       0.00%
+I (11331) sww_train: -------------------------------------------------------------------------------
+I (11341) sww_train: Training done.

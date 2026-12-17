@@ -1,7 +1,6 @@
 #include "sww_model_backward.h"
 #include "sww_runtime.h"
 #include "sww_ops.h"
-#include "sww_ops_opt.h"
 #include "sww_layout.h"
 #include "sww_dual.h"
 #include "sww_config.h"
@@ -11,10 +10,7 @@
 
 static const char *TAG = "sww_model_bwd";
 
-/* 梯度指针计算 — 与 main.c 完全一致:
- *   gradients_psram 和 weights_psram 布局相同, 用 weight 指针的 offset 直接定位.
- *   ★ 必须处理 NULL (PW 层 use_bias=False 时 bias=NULL) ★
- *   不依赖任何顺序, 不会 desync. */
+/* Map weight pointer in weights_psram to matching gradient pointer in gradients_psram */
 static inline float *GRAD_OFF(float *w)
 {
     if (!w) return NULL;
@@ -25,22 +21,22 @@ uint64_t sww_model_backward_run(
     const float *dlogits, bool training,
     sww_bwd_profile_t *profile)
 {
+#if !SWW_ENERGY_EXP
     uint64_t t_start = esp_timer_get_time();
+#endif
     int N = g_sww_model.num_layers;
 
-    /* 清零梯度池 */
+#if !SWW_SRAM_STAGE
+    /* Zero gradient buffer */
     memset(g_sww_model.gradients_psram, 0, g_sww_model.weights_total_bytes);
+#endif
 
-    /* ★ backward_start 内部已 memset 两块 pingpong 到零 + 写 dlogits ★
-     * 返回后 pingpong_A/B 状态:
-     *   ping_pong_which=0 → dlogits 在 pingpong_B (opposite)
-     *   ping_pong_which=1 → dlogits 在 pingpong_A (opposite) */
+    /* backward_start clears both ping-pong buffers and writes dlogits into:
+     *   ping_pong_which == 0 -> ping_pong_A
+     *   ping_pong_which == 1 -> ping_pong_B */
     sww_runtime_backward_start((float *)dlogits);
 
-    /* ★ backward_start 内部已 memset 两块 pingpong 到零 + 写 dlogits ★
-     * 返回后 dlogits 所在 buffer:
-     *   ping_pong_which=0 → pingpong_A
-     *   ping_pong_which=1 → pingpong_B */
+    /* Select d_cur (holds dlogits) and d_next (scratch) matching backward_start */
     float *d_cur  = (g_sww_runtime.ping_pong_which == 0)
                   ? g_sww_runtime.ping_pong_A
                   : g_sww_runtime.ping_pong_B;
@@ -48,23 +44,45 @@ uint64_t sww_model_backward_run(
                   ? g_sww_runtime.ping_pong_B
                   : g_sww_runtime.ping_pong_A;
 
-    /* === FC backward (li = N-2) ===
-     * FC 是 backward 第一个算 gradient 的层 (Softmax CE 已合并) */
+    /* FC backward (li = N-2; Softmax CE is fused into dlogits) */
     int li = N - 2;
     sww_layer_t *L = &g_sww_model.layers[li];
 
+#if SWW_SRAM_STAGE
+    float *w_sram   = g_sww_runtime.sram_w_buf;
+    float *g_sram   = g_sww_runtime.sram_g_buf;
+    float *act_sram = g_sww_runtime.sram_act_buf;
+    memcpy(act_sram, L->rt.input, (size_t)L->in_size * sizeof(float));
+    memcpy(w_sram, L->p.fc.weight,
+           (size_t)L->p.fc.Ci * L->p.fc.Co * sizeof(float));
+#endif
+
+#if !SWW_ENERGY_EXP
     uint64_t t0 = esp_timer_get_time();
+#endif
     uint64_t c0 = 0, c1 = 0;
 
+#if SWW_SRAM_STAGE
     sww_fc_backward(
-        L->rt.input,                              /* saved input (Dropout3 output) */
+        act_sram,
+        d_cur,
+        d_next,
+        w_sram,
+        g_sram,
+        g_sram + (size_t)L->p.fc.Ci * L->p.fc.Co,
+        L->p.fc.Ci, L->p.fc.Co);
+#else
+    sww_fc_backward(
+        L->rt.input,                              /* saved input (ReLU3 output) */
         d_cur,                                     /* d_output = dlogits */
-        d_next,                                    /* d_input → FC dInput 写这里 */
+        d_next,                                    /* d_input written here */
         L->p.fc.weight,
         GRAD_OFF(L->p.fc.weight),
         GRAD_OFF(L->p.fc.bias),
         L->p.fc.Ci, L->p.fc.Co);
+#endif
 
+#if !SWW_ENERGY_EXP
     uint64_t t1 = esp_timer_get_time();
     if (profile && profile->count < 32) {
         profile->layer_idx[profile->count] = li;
@@ -73,47 +91,79 @@ uint64_t sww_model_backward_run(
         profile->core1_us[profile->count] = c1;
         profile->count++;
     }
+#endif
 
-    /* swap: FC dInput 现在在 d_next, 下一层把它当 dOutput */
+    /* Swap: FC d_input becomes d_output for the previous layer */
     { float *tmp = d_cur; d_cur = d_next; d_next = tmp; }
 
-    /* === 通用反向循环: N-3 → 0 === */
+    /* Reverse pass over remaining layers (N-3 .. 0) */
     for (li = N - 3; li >= 0; li--) {
         L = &g_sww_model.layers[li];
 
+#if SWW_SRAM_STAGE
+        if (L->type != OP_SOFTMAX) {
+            memcpy(act_sram, L->rt.input, (size_t)L->in_size * sizeof(float));
+        }
+        switch (L->type) {
+        case OP_BN: {
+            int C = L->p.bn.C;
+            size_t cbytes = (size_t)C * sizeof(float);
+            memcpy(w_sram + 0 * C, L->p.bn.gamma, cbytes);
+            memcpy(w_sram + 1 * C, L->p.bn.mean,  cbytes);
+            memcpy(w_sram + 2 * C, L->p.bn.var,   cbytes);
+            if (L->rt.bn_invstd) {
+                memcpy(w_sram + 3 * C, L->rt.bn_invstd, cbytes);
+            }
+            break;
+        }
+        case OP_PW:
+            memcpy(w_sram, L->p.pw.weight,
+                   (size_t)L->p.pw.Ci * L->p.pw.Co * sizeof(float));
+            break;
+        case OP_DW:
+            memcpy(w_sram, L->p.dw.weight,
+                   (size_t)L->p.dw.C * L->p.dw.K * sizeof(float));
+            break;
+        default:
+            break;
+        }
+#endif
+
+#if !SWW_ENERGY_EXP
         t0 = esp_timer_get_time();
+#endif
         c0 = 0; c1 = 0;
 
         switch (L->type) {
 
         case OP_SOFTMAX:
-            /* Softmax CE 已合并 */
-            break;
-
-        case OP_DROPOUT:
-            /* eval mode = identity */
-            memcpy(d_next, d_cur, L->out_size * sizeof(float));
+            /* Fused with Cross-Entropy */
             break;
 
         case OP_RELU:
+#if SWW_SRAM_STAGE
+            sww_relu_backward(act_sram, d_cur, d_next, L->out_size);
+#else
             sww_relu_backward(
                 L->rt.input,    /* saved forward input (ReLU mask) */
                 d_cur,          /* d_output from next layer */
-                d_next,         /* d_input → prev layer */
+                d_next,         /* d_input -> prev layer */
                 L->out_size);
+#endif
             break;
 
         case OP_BN: {
-#if SWW_USE_OPT_LAYOUT
-            sww_opt_bn_backward(
-                L->rt.input,
+#if SWW_SRAM_STAGE
+            int C = L->p.bn.C;
+            sww_bn_backward(
+                act_sram,
                 d_cur,
-                L->p.bn.gamma, L->p.bn.mean, L->p.bn.var,
-                L->rt.bn_invstd,
+                w_sram + 0 * C, w_sram + 1 * C, w_sram + 2 * C,
+                L->rt.bn_invstd ? (w_sram + 3 * C) : NULL,
                 d_next,
-                GRAD_OFF(L->p.bn.gamma),
-                GRAD_OFF(L->p.bn.beta),
-                BN_EPSILON, L->out_len, L->p.bn.C);
+                g_sram,
+                g_sram + C,
+                BN_EPSILON, L->out_len, C);
 #else
             sww_bn_backward(
                 L->rt.input,
@@ -130,32 +180,35 @@ uint64_t sww_model_backward_run(
 
         case OP_PW: {
             int Ci = L->p.pw.Ci, Co = L->p.pw.Co;
+#if SWW_SRAM_STAGE
+            const float *pw_in = act_sram;
+            const float *pw_w  = w_sram;
+            float       *pw_dw = g_sram;
+#else
+            const float *pw_in = L->rt.input;
+            const float *pw_w  = L->p.pw.weight;
+            float       *pw_dw = GRAD_OFF(L->p.pw.weight);
+#endif
 #if ENABLE_DUAL
-            /* 双核 k_pw_bwd_i 使用 += 累加, 调用前必须清零 d_next */
+            /* Clear d_next before accumulating dInput */
             memset(d_next, 0, L->in_size * sizeof(float));
-            /* 拆两次: dW 按 Co 分, dInput 按 Ci 分 — 零 cross-core write conflict */
+            /* Split into disjoint weight (Co) and input (Ci) passes */
             uint64_t c0w = 0, c1w = 0, c0i = 0, c1i = 0;
             sww_dual_pw_conv1d_backward_weight(
-                L->rt.input, d_cur, L->p.pw.weight,
-                GRAD_OFF(L->p.pw.weight),
+                pw_in, d_cur, pw_w,
+                pw_dw,
                 L->in_len, L->out_len, Ci, Co, &c0w, &c1w);
             sww_dual_pw_conv1d_backward_input(
-                L->rt.input, d_cur, L->p.pw.weight,
+                pw_in, d_cur, pw_w,
                 d_next,
                 L->in_len, L->out_len, Ci, Co, &c0i, &c1i);
             c0 = c0w + c0i;  c1 = c1w + c1i;
-#elif SWW_USE_OPT_LAYOUT
-            /* sww_opt_pw_conv1d_backward 内部已清零 d_input, 无需重复 memset */
-            sww_opt_pw_conv1d_backward(
-                L->rt.input, d_cur, L->p.pw.weight,
-                d_next,
-                GRAD_OFF(L->p.pw.weight),
-                L->in_len, L->out_len, Ci, Co);
 #else
+            /* sww_pw_conv1d_backward clears d_input internally */
             sww_pw_conv1d_backward(
-                L->rt.input, d_cur, L->p.pw.weight,
+                pw_in, d_cur, pw_w,
                 d_next,
-                GRAD_OFF(L->p.pw.weight),
+                pw_dw,
                 L->in_len, L->out_len, Ci, Co);
 #endif
             break;
@@ -163,23 +216,26 @@ uint64_t sww_model_backward_run(
 
         case OP_DW: {
             int C = L->p.dw.C, K = L->p.dw.K;
-            /* 🔥 DW backward dInput 用 += 跨时间步累加, 调用前必须清零 d_next!
-             *    不清零会把 forward 残留脏值加进梯度, 从 DW3 一路污染到 DW0 */
+#if SWW_SRAM_STAGE
+            const float *dw_in = act_sram;
+            const float *dw_w  = w_sram;
+            float       *dw_dw = g_sram;
+#else
+            const float *dw_in = L->rt.input;
+            const float *dw_w  = L->p.dw.weight;
+            float       *dw_dw = GRAD_OFF(L->p.dw.weight);
+#endif
+            /* Clear d_next before DW dInput += accumulation */
             memset(d_next, 0, L->in_size * sizeof(float));
 #if ENABLE_DUAL
             sww_dual_dw_conv1d_backward(
-                L->rt.input, d_cur, L->p.dw.weight,
-                d_next, GRAD_OFF(L->p.dw.weight),
+                dw_in, d_cur, dw_w,
+                d_next, dw_dw,
                 L->in_len, L->out_len, C, K, &c0, &c1);
-#elif SWW_USE_OPT_LAYOUT
-            sww_opt_dw_conv1d_backward(
-                L->rt.input, d_cur, L->p.dw.weight,
-                d_next, GRAD_OFF(L->p.dw.weight),
-                L->in_len, L->out_len, C, K);
 #else
             sww_dw_conv1d_backward(
-                L->rt.input, d_cur, L->p.dw.weight,
-                d_next, GRAD_OFF(L->p.dw.weight),
+                dw_in, d_cur, dw_w,
+                d_next, dw_dw,
                 L->in_len, L->out_len, C, K);
 #endif
             break;
@@ -190,9 +246,10 @@ uint64_t sww_model_backward_run(
             return 0;
         }
 
-        /* swap: 本层 d_input 现在在 d_next, 下一层把它当 d_output */
+        /* Swap d_cur and d_next for the preceding layer */
         { float *tmp = d_cur; d_cur = d_next; d_next = tmp; }
 
+#if !SWW_ENERGY_EXP
         t1 = esp_timer_get_time();
         if (profile && profile->count < 32) {
             profile->layer_idx[profile->count] = li;
@@ -201,9 +258,15 @@ uint64_t sww_model_backward_run(
             profile->core1_us[profile->count] = c1;
             profile->count++;
         }
+#endif
     }
 
+#if !SWW_ENERGY_EXP
     uint64_t total = esp_timer_get_time() - t_start;
     if (profile) profile->total_us = total;
     return total;
+#else
+    (void)profile;
+    return 0;
+#endif
 }

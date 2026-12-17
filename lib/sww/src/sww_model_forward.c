@@ -1,16 +1,17 @@
 #include "sww_model_forward.h"
 #include "sww_runtime.h"
 #include "sww_ops.h"
-#include "sww_ops_opt.h"
 #include "sww_layout.h"
 #include "sww_dual.h"
 #include "sww_config.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include <math.h>
+#include <string.h>
 
 static const char *TAG = "sww_model_fwd";
 
-/* ---------- 统计工具: 均值 + 标准差 ---------- */
+/* Statistics helper: mean and population std */
 typedef struct { float mean; float std; } stats_t;
 static stats_t compute_stats(const float *data, int n)
 {
@@ -30,7 +31,7 @@ static stats_t compute_stats(const float *data, int n)
     return s;
 }
 
-/* 打印前 n 层的 output 均值/标准差 (和 PC 端对比用) */
+/* Print layer output mean/std for PC verification */
 void sww_model_forward_dump(int layer_idx, int n_elements, const char *label)
 {
     (void)n_elements;
@@ -57,16 +58,16 @@ uint64_t sww_model_forward_run(
     for (int li = 0; li < N; li++) {
         sww_layer_t *layer = &g_sww_model.layers[li];
 
-        /* ★ forward input 来源: li=0 用 sample, li>0 用 pingpong opposite
-         *   同时存一份到 saved pool (rt.input) — backward 要用
-         *   layer->rt.output 是 pingpong opposite, ops 直接写它 ★ */
+        /* Layer input: sample for li=0, opposite ping-pong buffer for li>0 */
         float *fwd_input_src;
         if (li == 0) {
-#if SWW_USE_OPT_LAYOUT
-            /* sww_runtime_forward_start 已将样本重排为 [C, T] 存入 layers[0].rt.input */
-            fwd_input_src = layer->rt.input;
+#if SWW_SRAM_STAGE
+            memcpy(g_sww_runtime.sram_act_buf, layer->rt.input,
+                   (size_t)layer->in_size * sizeof(float));
+            fwd_input_src = g_sww_runtime.sram_act_buf;
 #else
-            fwd_input_src = (float *)input;
+            /* sww_runtime_forward_start places [C, T] sample into layers[0].rt.input */
+            fwd_input_src = layer->rt.input;
 #endif
         } else {
             fwd_input_src = g_sww_runtime.ping_pong_which
@@ -76,62 +77,100 @@ uint64_t sww_model_forward_run(
                    (size_t)layer->in_size * sizeof(float));
         }
 
+#if SWW_SRAM_STAGE
+        float *w_sram = g_sww_runtime.sram_w_buf;
+        switch (layer->type) {
+        case OP_DW:
+            memcpy(w_sram, layer->p.dw.weight,
+                   (size_t)layer->p.dw.C * layer->p.dw.K * sizeof(float));
+            break;
+        case OP_PW:
+            memcpy(w_sram, layer->p.pw.weight,
+                   (size_t)layer->p.pw.Ci * layer->p.pw.Co * sizeof(float));
+            break;
+        case OP_BN: {
+            int C = layer->p.bn.C;
+            size_t cbytes = (size_t)C * sizeof(float);
+            memcpy(w_sram + 0 * C, layer->p.bn.gamma, cbytes);
+            memcpy(w_sram + 1 * C, layer->p.bn.beta,  cbytes);
+            memcpy(w_sram + 2 * C, layer->p.bn.mean,  cbytes);
+            memcpy(w_sram + 3 * C, layer->p.bn.var,   cbytes);
+            break;
+        }
+        case OP_FC: {
+            int Ci = layer->p.fc.Ci, Co = layer->p.fc.Co;
+            memcpy(w_sram, layer->p.fc.weight, (size_t)Ci * Co * sizeof(float));
+            if (layer->p.fc.bias) {
+                memcpy(w_sram + (size_t)Ci * Co, layer->p.fc.bias,
+                       (size_t)Co * sizeof(float));
+            }
+            break;
+        }
+        default:
+            break;
+        }
+#endif
+
+#if !SWW_ENERGY_EXP
         uint64_t t0 = esp_timer_get_time();
+#endif
         uint64_t c0 = 0, c1 = 0;
 
         switch (layer->type) {
 
-        case OP_DW:
+        case OP_DW: {
+#if SWW_SRAM_STAGE
+            const float *dw_w = w_sram;
+#else
+            const float *dw_w = layer->p.dw.weight;
+#endif
 #if ENABLE_DUAL
             sww_dual_dw_conv1d_forward(
-                fwd_input_src, layer->rt.output, layer->p.dw.weight,
+                fwd_input_src, layer->rt.output, dw_w,
                 layer->in_len, layer->out_len,
                 layer->p.dw.C, layer->p.dw.K, &c0, &c1);
-#elif SWW_USE_OPT_LAYOUT
-            sww_opt_dw_conv1d_forward(
-                fwd_input_src, layer->rt.output, layer->p.dw.weight,
-                layer->in_len, layer->out_len,
-                layer->p.dw.C, layer->p.dw.K);
 #else
             sww_dw_conv1d_forward(
-                fwd_input_src, layer->rt.output, layer->p.dw.weight,
+                fwd_input_src, layer->rt.output, dw_w,
                 layer->in_len, layer->out_len,
                 layer->p.dw.C, layer->p.dw.K);
 #endif
             break;
+        }
 
-        case OP_PW:
+        case OP_PW: {
+#if SWW_SRAM_STAGE
+            const float *pw_w = w_sram;
+#else
+            const float *pw_w = layer->p.pw.weight;
+#endif
 #if ENABLE_DUAL
             sww_dual_pw_conv1d_forward(
                 fwd_input_src, layer->rt.output,
-                layer->p.pw.weight,
+                pw_w,
                 layer->in_len, layer->out_len,
                 layer->p.pw.Ci, layer->p.pw.Co, &c0, &c1);
-#elif SWW_USE_OPT_LAYOUT
-            sww_opt_pw_conv1d_forward(
-                fwd_input_src, layer->rt.output,
-                layer->p.pw.weight,
-                layer->in_len, layer->out_len,
-                layer->p.pw.Ci, layer->p.pw.Co);
 #else
             sww_pw_conv1d_forward(
                 fwd_input_src, layer->rt.output,
-                layer->p.pw.weight,
+                pw_w,
                 layer->in_len, layer->out_len,
                 layer->p.pw.Ci, layer->p.pw.Co);
 #endif
             break;
+        }
 
-        case OP_BN:
-#if SWW_USE_OPT_LAYOUT
-            sww_opt_bn_forward(
+        case OP_BN: {
+#if SWW_SRAM_STAGE
+            int C = layer->p.bn.C;
+            sww_bn_forward(
                 fwd_input_src, layer->rt.output,
-                layer->p.bn.gamma, layer->p.bn.beta,
-                layer->p.bn.mean, layer->p.bn.var,
-                layer->rt.bn_invstd,
+                w_sram + 0 * C, w_sram + 1 * C,
+                w_sram + 2 * C, w_sram + 3 * C,
+                w_sram + 4 * C,
                 BN_EPSILON,
                 layer->out_len,
-                layer->p.bn.C);
+                C);
 #else
             sww_bn_forward(
                 fwd_input_src, layer->rt.output,
@@ -143,27 +182,26 @@ uint64_t sww_model_forward_run(
                 layer->p.bn.C);
 #endif
             break;
+        }
 
         case OP_RELU:
             sww_relu_forward(fwd_input_src, layer->rt.output, layer->out_size);
             break;
 
-        case OP_DROPOUT:
-            if (training) {
-                sww_dropout_forward(
-                    fwd_input_src, layer->rt.output,
-                    layer->rt.dropout_mask, layer->out_size, DROPOUT_RATE);
-            } else {
-                memcpy(layer->rt.output, fwd_input_src, layer->out_size * sizeof(float));
-            }
-            break;
-
-        case OP_FC:
+        case OP_FC: {
+#if SWW_SRAM_STAGE
+            int Ci = layer->p.fc.Ci, Co = layer->p.fc.Co;
+            const float *fc_w = w_sram;
+            const float *fc_b = layer->p.fc.bias ? (w_sram + (size_t)Ci * Co) : NULL;
+            sww_fc_forward(fwd_input_src, layer->rt.output, fc_w, fc_b, Ci, Co);
+#else
             sww_fc_forward(
                 fwd_input_src, layer->rt.output,
                 layer->p.fc.weight, layer->p.fc.bias,
                 layer->p.fc.Ci, layer->p.fc.Co);
+#endif
             break;
+        }
 
         case OP_SOFTMAX:
             sww_softmax_forward(fwd_input_src, layer->rt.output, layer->out_size);
@@ -174,7 +212,16 @@ uint64_t sww_model_forward_run(
             return 0;
         }
 
+#if !SWW_ENERGY_EXP
         uint64_t t1 = esp_timer_get_time();
+#endif
+#if SWW_SRAM_STAGE
+        if (layer->type == OP_BN && layer->rt.bn_invstd) {
+            int C = layer->p.bn.C;
+            memcpy(layer->rt.bn_invstd, w_sram + 4 * C, (size_t)C * sizeof(float));
+        }
+#endif
+#if !SWW_ENERGY_EXP
         if (profile && profile->count < 32) {
             profile->layer_idx[profile->count] = li;
             profile->layer_us[profile->count] = t1 - t0;
@@ -182,18 +229,19 @@ uint64_t sww_model_forward_run(
             profile->core1_us[profile->count] = c1;
             profile->count++;
         }
+#else
+        (void)profile;
+#endif
 
 #if SWW_DEBUG_OUTPUT_STATS
         sww_model_forward_dump(li, layer->out_size, layer->name);
 #endif
 
-        /* ops 完成后: 存 saved pool + 切 pingpong */
+        /* Save layer input if needed and flip ping-pong buffer */
         sww_runtime_forward_end_layer(li);
     }
 
-    /* forward loop 结束后 FC (N-2) 的 rt.output 指向 raw logits
-     * Softmax 层 (N-1) 写另一块 pingpong, 不覆盖它
-     * ★ 不能用 forward_get_output() — 那是 Softmax 概率, 给 CE 用的是 FC raw logits ★ */
+    /* FC (N-2) output holds raw logits; Softmax (N-1) writes the other ping-pong buffer */
     memcpy(logits, g_sww_model.layers[N-2].rt.output, NUM_CLASSES * sizeof(float));
 
     uint64_t total = esp_timer_get_time() - t_start;

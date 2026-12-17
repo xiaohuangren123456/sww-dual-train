@@ -1,13 +1,10 @@
 /*
- * src/main.c — DS-CNN Streaming Wakeword 10-Epoch On-Device SGD Training
- * =====================================================================
- * 单核/双核可切换 (sww_config.h 里 ENABLE_DUAL 宏: 0=单核, 1=双核).
- * 训练模式:
- *   - 共运行 TRAIN_EPOCHS (10) 个 epoch, 遍历 ds_train 全部样本.
- *   - 支持梯度累加 (TRAIN_ACCUM_STEPS 个样本累加一次后统一写回 PSRAM 权重),
- *     等价于 mini-batch SGD (降低单样本噪声并减少 PSRAM 权重写回次数).
- *   - 优先将累加缓冲区放在内部 SRAM, 若空间不足则自动回退到 PSRAM.
- *   - 记录每轮 avg_loss, train_acc, epoch 耗时及全过程各层平均耗时.
+ * src/main.c - DS-CNN Streaming Wakeword On-Device SGD Training
+ * =============================================================
+ * Supports single/dual-core switching (ENABLE_DUAL), adaptive MACs thresholding
+ * (SWW_DUAL_ADAPTIVE), and optional Glorot Uniform random init (SWW_RAND_INIT).
+ * Runs 10 epochs over ds_train with per-epoch index shuffling, gradient accumulation,
+ * SGD weight updates, per-epoch ds_val evaluation, and pre/post ds_test evaluation.
  */
 
 #include <stdio.h>
@@ -18,6 +15,9 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "sww_config.h"
 #include "sww_model_loader.h"
@@ -26,14 +26,77 @@
 #include "sww_ops.h"
 #include "sww_model_forward.h"
 #include "sww_model_backward.h"
-#include "sww_optimizer_opt.h"
+#include "sww_optimizer.h"
 #include "sww_dual.h"
 
 static const char *TAG = "sww_train";
 
+#if SWW_SRAM_STAGE
+#define TRAIN_EPOCHS       1
+#else
 #define TRAIN_EPOCHS       10
+#endif
 #define TRAIN_ACCUM_STEPS  8
+#if SWW_RAND_INIT
+#define TRAIN_LR           0.02f
+#else
 #define TRAIN_LR           0.001f
+#endif
+
+#if SWW_RAND_INIT
+static uint32_t s_rng_state = SWW_RAND_INIT_SEED;
+
+static float rand_uniform(float limit)
+{
+    uint32_t x = s_rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_rng_state = x;
+    float u = (float)(x >> 8) * (1.0f / 16777216.0f); /* [0, 1) */
+    return (2.0f * u - 1.0f) * limit;
+}
+
+static void sww_random_init_model(void)
+{
+    s_rng_state = SWW_RAND_INIT_SEED;
+    for (int li = 0; li < g_sww_model.num_layers; li++) {
+        sww_layer_t *L = &g_sww_model.layers[li];
+        switch (L->type) {
+        case OP_DW: {
+            float lim = sqrtf(3.0f / (float)L->p.dw.K);
+            int n = L->p.dw.C * L->p.dw.K;
+            for (int i = 0; i < n; i++) L->p.dw.weight[i] = rand_uniform(lim);
+            break;
+        }
+        case OP_PW: {
+            float lim = sqrtf(6.0f / (float)(L->p.pw.Ci + L->p.pw.Co));
+            int n = L->p.pw.Ci * L->p.pw.Co;
+            for (int i = 0; i < n; i++) L->p.pw.weight[i] = rand_uniform(lim);
+            break;
+        }
+        case OP_BN: {
+            for (int c = 0; c < L->p.bn.C; c++) {
+                L->p.bn.gamma[c] = 1.0f;
+                L->p.bn.beta[c]  = 0.0f;
+                L->p.bn.mean[c]  = 0.0f;
+                L->p.bn.var[c]   = 1.0f;
+            }
+            break;
+        }
+        case OP_FC: {
+            float lim = sqrtf(6.0f / (float)(L->p.fc.Ci + L->p.fc.Co));
+            int n = L->p.fc.Ci * L->p.fc.Co;
+            for (int i = 0; i < n; i++) L->p.fc.weight[i] = rand_uniform(lim);
+            for (int oc = 0; oc < L->p.fc.Co; oc++) L->p.fc.bias[oc] = 0.0f;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+#endif /* SWW_RAND_INIT */
 
 static const char *layer_type_name(sww_layer_type_t type)
 {
@@ -42,7 +105,6 @@ static const char *layer_type_name(sww_layer_type_t type)
     case OP_PW:       return "PW";
     case OP_BN:       return "BN";
     case OP_RELU:     return "ReLU";
-    case OP_DROPOUT:  return "Dropout";
     case OP_FC:       return "FC";
     case OP_SOFTMAX:  return "Softmax";
     default:          return "?";
@@ -121,6 +183,9 @@ static void print_mean_layer_timing(const char *stage,
 void app_main(void)
 {
     if (sww_model_loader_init() != ESP_OK) { ESP_LOGE(TAG, "model FAIL"); return; }
+#if SWW_RAND_INIT
+    sww_random_init_model();
+#endif
     if (sww_dataset_load_train() != ESP_OK) { ESP_LOGE(TAG, "train dataset FAIL"); goto clean_m; }
     if (sww_dataset_load_val() != ESP_OK)   { ESP_LOGE(TAG, "val dataset FAIL");   goto clean_d; }
     if (sww_dataset_load_test() != ESP_OK)  { ESP_LOGE(TAG, "test dataset FAIL");  goto clean_d; }
@@ -130,11 +195,11 @@ void app_main(void)
     if (sww_dual_init() != ESP_OK) {
         ESP_LOGE(TAG, "dual init FAILED");
     }
-    ESP_LOGI(TAG, "=== DUAL CORE %d-EPOCH SGD TRAINING (accum=%d, lr=%.4f) ===",
-             TRAIN_EPOCHS, TRAIN_ACCUM_STEPS, TRAIN_LR);
+    ESP_LOGI(TAG, "=== DUAL CORE %d-EPOCH SGD TRAINING (RAND_INIT=%d, accum=%d, lr=%.4f) ===",
+             TRAIN_EPOCHS, SWW_RAND_INIT, TRAIN_ACCUM_STEPS, TRAIN_LR);
 #else
-    ESP_LOGI(TAG, "=== SINGLE CORE %d-EPOCH SGD TRAINING (accum=%d, lr=%.4f) ===",
-             TRAIN_EPOCHS, TRAIN_ACCUM_STEPS, TRAIN_LR);
+    ESP_LOGI(TAG, "=== SINGLE CORE %d-EPOCH SGD TRAINING (RAND_INIT=%d, accum=%d, lr=%.4f) ===",
+             TRAIN_EPOCHS, SWW_RAND_INIT, TRAIN_ACCUM_STEPS, TRAIN_LR);
 #endif
 
     size_t grad_bytes = g_sww_model.weights_total_bytes;
@@ -178,10 +243,91 @@ void app_main(void)
     memset(bwd_c0_sum,    0, sizeof(bwd_c0_sum));
     memset(bwd_c1_sum,    0, sizeof(bwd_c1_sum));
 
-    uint64_t fwd_total_sum = 0;
+    static uint64_t fwd_total_sum = 0;
     uint64_t bwd_total_sum = 0;
     uint64_t opt_total_sum = 0;
 
+    int *train_indices = (int *)heap_caps_malloc((size_t)n_samples * sizeof(int),
+                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!train_indices) {
+        ESP_LOGE(TAG, "train_indices alloc FAIL");
+        heap_caps_free(accum_grads);
+        goto clean_dual;
+    }
+    for (int i = 0; i < n_samples; i++) train_indices[i] = i;
+    uint32_t shuf_rng = SWW_RAND_INIT_SEED ^ 0x9E3779B9u;
+
+#if SWW_ENERGY_EXP
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << SWW_ENERGY_TRIGGER_GPIO),
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+    gpio_set_level(SWW_ENERGY_TRIGGER_GPIO, 0);
+
+    /* Silence all logs before baseline + active measurement window */
+    esp_log_level_set("*", ESP_LOG_NONE);
+
+    /* 2s idle baseline window for PPK2 (D0 = LOW) */
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    /* Start marker: D0 = HIGH */
+    gpio_set_level(SWW_ENERGY_TRIGGER_GPIO, 1);
+
+    for (int epoch = 0; epoch < TRAIN_EPOCHS; epoch++) {
+        int accum_count = 0;
+        sww_optimizer_grads_zero(accum_grads, n_weights);
+
+        /* Fisher-Yates epoch shuffle */
+        for (int i = n_samples - 1; i > 0; i--) {
+            shuf_rng ^= shuf_rng << 13;
+            shuf_rng ^= shuf_rng >> 17;
+            shuf_rng ^= shuf_rng << 5;
+            int j = (int)(shuf_rng % (uint32_t)(i + 1));
+            int tmp = train_indices[i];
+            train_indices[i] = train_indices[j];
+            train_indices[j] = tmp;
+        }
+
+        for (int step = 0; step < n_samples; step++) {
+            int idx = train_indices[step];
+            const float *sample = &g_ds_train.features[idx * INPUT_LEN];
+            int label = (int)g_ds_train.labels[idx];
+
+            float logits[NUM_CLASSES];
+            sww_model_forward_run(sample, logits, false /* training */, NULL);
+
+            float dlogits[NUM_CLASSES];
+            (void)sww_softmax_cross_entropy(logits, label, dlogits);
+
+            sww_model_backward_run(dlogits, false /* training */, NULL);
+
+            const float *g = g_sww_model.gradients_psram;
+            for (size_t k = 0; k < n_weights; k++) {
+                accum_grads[k] += g[k];
+            }
+            accum_count++;
+
+            if (accum_count == TRAIN_ACCUM_STEPS || step == n_samples - 1) {
+                float lr_eff = TRAIN_LR / (float)accum_count;
+                sww_optimizer_sgd_step(g_sww_model.weights_psram, accum_grads, n_weights, lr_eff);
+                sww_optimizer_grads_zero(accum_grads, n_weights);
+                accum_count = 0;
+            }
+        }
+    }
+
+    /* End marker: D0 = LOW */
+    gpio_set_level(SWW_ENERGY_TRIGGER_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    heap_caps_free(train_indices);
+    heap_caps_free(accum_grads);
+    goto clean_dual;
+#else
     float pre_val_loss = 0.0f, pre_val_acc = 0.0f;
     int pre_val_ok = 0;
     eval_dataset(&g_ds_val, &pre_val_loss, &pre_val_acc, &pre_val_ok);
@@ -204,10 +350,23 @@ void app_main(void)
         uint64_t ep_bwd_sum  = 0;
         uint64_t ep_opt_sum  = 0;
 
-        sww_optimizer_opt_grads_zero(accum_grads, n_weights);
+        sww_optimizer_grads_zero(accum_grads, n_weights);
+
+        /* Fisher-Yates epoch shuffle (excluded from epoch wall timing) */
+        for (int i = n_samples - 1; i > 0; i--) {
+            shuf_rng ^= shuf_rng << 13;
+            shuf_rng ^= shuf_rng >> 17;
+            shuf_rng ^= shuf_rng << 5;
+            int j = (int)(shuf_rng % (uint32_t)(i + 1));
+            int tmp = train_indices[i];
+            train_indices[i] = train_indices[j];
+            train_indices[j] = tmp;
+        }
+
         uint64_t t_ep_start = esp_timer_get_time();
 
-        for (int idx = 0; idx < n_samples; idx++) {
+        for (int step = 0; step < n_samples; step++) {
+            int idx = train_indices[step];
             const float *sample = &g_ds_train.features[idx * INPUT_LEN];
             int label = (int)g_ds_train.labels[idx];
 
@@ -224,6 +383,7 @@ void app_main(void)
             memset(&bwd_profile, 0, sizeof(bwd_profile));
             uint64_t bwd_us = sww_model_backward_run(dlogits, false /* training */, &bwd_profile);
 
+#if !SWW_SRAM_STAGE
             uint64_t t_opt0 = esp_timer_get_time();
             const float *g = g_sww_model.gradients_psram;
             for (size_t k = 0; k < n_weights; k++) {
@@ -231,19 +391,22 @@ void app_main(void)
             }
             accum_count++;
 
-            if (accum_count == TRAIN_ACCUM_STEPS || idx == n_samples - 1) {
+            if (accum_count == TRAIN_ACCUM_STEPS || step == n_samples - 1) {
                 float lr_eff = TRAIN_LR / (float)accum_count;
-                sww_optimizer_opt_sgd_step(g_sww_model.weights_psram, accum_grads, n_weights, lr_eff);
-                sww_optimizer_opt_grads_zero(accum_grads, n_weights);
+                sww_optimizer_sgd_step(g_sww_model.weights_psram, accum_grads, n_weights, lr_eff);
+                sww_optimizer_grads_zero(accum_grads, n_weights);
                 accum_count = 0;
             }
             uint64_t opt_us = esp_timer_get_time() - t_opt0;
+#else
+            uint64_t opt_us = 0;
+#endif
 
             ep_fwd_sum += fwd_us;
             ep_bwd_sum += bwd_us;
             ep_opt_sum += opt_us;
 
-            if (epoch == 0 && idx == 0) {
+            if (epoch == 0 && step == 0) {
                 fwd_count = fwd_profile.count;
                 memcpy(fwd_layer_idx, fwd_profile.layer_idx, sizeof(fwd_layer_idx));
                 bwd_count = bwd_profile.count;
@@ -302,7 +465,9 @@ void app_main(void)
                             bwd_layer_sum, bwd_c0_sum, bwd_c1_sum,
                             bwd_layer_idx, bwd_count, bwd_total_sum, total_steps);
 
+    heap_caps_free(train_indices);
     heap_caps_free(accum_grads);
+#endif /* SWW_ENERGY_EXP */
 
 clean_dual:
 #if ENABLE_DUAL

@@ -7,19 +7,18 @@
 #include "sww_config.h"
 
 typedef struct sww_layer_runtime {
-    float *input;           /* saved input for backward, = saved_inputs_pool + layer_offset */
-    float *output;          /* 当前层输出, forward 时 = ping_pong_A/B, backward 时复用 */
-    float *dropout_mask;    /* 训练 only, 与 output 同长度 */
+    float *input;           /* Saved input for backward (points into saved_inputs_pool) */
+    float *output;          /* Layer output (points to ping_pong_A/B during forward) */
 
-    /* BN forward 中间量 (训练时需要保存 batch 统计量) */
-    float *bn_invstd;       /* 1 / sqrt(var + eps), per-channel, 用于 backward 简化 */
+    /* Cached 1 / sqrt(var + eps) per channel for BN backward */
+    float *bn_invstd;
 } sww_layer_runtime_t;
 
 typedef struct sww_layer {
     sww_layer_type_t type;
     char             name[MAX_LAYER_NAME];
 
-    /* --- Forward params (layer-specific) --- */
+    /* Forward parameters */
     union {
         struct {
             float *weight;      /* [C, K] row-major: dw_w[c*K + k] */
@@ -36,9 +35,9 @@ typedef struct sww_layer {
         struct {
             float *gamma;
             float *beta;
-            float *mean;        /* running mean (eval) or batch mean (train) */
-            float *var;         /* running var  (eval) or batch var  (train) */
-            int    C;           /* per-channel count (= out_size / out_len) */
+            float *mean;        /* Running mean */
+            float *var;         /* Running variance */
+            int    C;           /* Per-channel count */
         } bn;
         struct {
             float *weight;
@@ -48,13 +47,13 @@ typedef struct sww_layer {
         } fc;
     } p;
 
-    /* --- Shape --- */
+    /* Tensor shapes */
     int in_len;
     int out_len;
     int in_size;
     int out_size;
 
-    /* --- Runtime buffers (由 sww_runtime_init 填充指针) --- */
+    /* Runtime buffers (populated by sww_runtime_init) */
     sww_layer_runtime_t rt;
 } sww_layer_t;
 
@@ -62,27 +61,23 @@ typedef struct {
     sww_layer_t *layers;
     int          num_layers;
 
-    /* 权重指针: 全部指向 PSRAM 里的副本 */
+    /* Weight pointers in PSRAM */
     float       *weights_psram;
     size_t       weights_total_bytes;
 
-    /* gradient (与 weights 同顺序, 由 sww_runtime_init 分配) */
+    /* Gradient buffer (same layout as weights, allocated by sww_runtime_init) */
     float       *gradients_psram;
 } sww_model_graph_t;
 
 extern sww_model_graph_t g_sww_model;
 
-/* API ---------------------------------------------------------- */
-
-/* 1. memcpy const float 权重 (.rodata) → PSRAM
- * 2. 填充 g_sww_model.layers[] 指针表 (weight/gamma/beta 等)
- * 失败时已分配的资源会被全部释放. */
+/* Copy const weights from .rodata to PSRAM and populate layer graph */
 esp_err_t sww_model_loader_init(void);
 
-/* 释放权重 + layers 数组 (注意: gradients_psram 由 runtime 管) */
-void sww_model_loader_deinit(void);
+/* Free PSRAM weights and layer table (gradients_psram is managed by runtime) */
+void      sww_model_loader_deinit(void);
 
-/* debug 打印 */
+/* Print model layer table */
 void sww_model_dump_info(void);
 
 #endif /* SWW_MODEL_LOADER_H */
