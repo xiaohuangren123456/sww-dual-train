@@ -1,0 +1,100 @@
+I (106) esp_image: segment 1: paddr=0001b54c vaddr=3fc93600 sizeI (1143) vww_train: MLPerf Tiny VWW MobileNetV1-0.25 96x96 | FP32 | batch=1 fine-tune | esp-dsp=yes | GEMM=SRAM-tiled
+I (1253) vww_model: MobileNetV1-0.25: 27 conv layers, params=216322 (845.0 KB FP32)
+I (1253) vww_model: PSRAM: params+grads+adam=3380.0 KB, saved activations=1809.0 KB, grad buffers=2x144.0 KB, free=2701 KB
+I (1263) vww_train: vwwdata: 216322 params, 2736 BN ch, train=200 (person 100), test=200 (person 100)
+I (1273) nn_gemm: SRAM tiles: panel=160 KB, A-block=2x24 KB, internal free=55 KB
+I (1273) nn_dual: pool ready: cores=(0,1), esp-dsp=yes
+I (1283) vww_train: [mem after alloc] internal free=55 KB (min 55 KB) | PSRAM free=2593 KB (min 2593 KB)
+I (1603) vww_train: test[0] label=1 logits=(-1.123812, 1.237723)
+I (1773) vww_train: test[1] label=0 logits=(1.289781, -1.254063)
+I (1943) vww_train: test[2] label=1 logits=(-0.974398, 1.064799)
+I (2103) vww_train: test[3] label=1 logits=(-0.848658, 0.923843)
+I (34933) vww_train: Pretrained test: acc=85.00% (170/200) loss=0.30421  (PC reference: pc/pc_ref.txt)
+I (68453) vww_train: Pretrained train: acc=82.50% (165/200) loss=0.33496
+I (69223) vww_train: ----- Gradient check (pretrained, real test[0], batch=1) -----
+I (70673) vww_train: L0  conv1 W  [   53] analytic=-4.394786e-01 numeric=-4.395843e-01 rel_err=2.40e-04 (h=1e-2:4.0e-02 1e-3:1.0e-02 1e-4:2.4e-04)
+I (72133) vww_train: L1  dw W     [   16] analytic=-7.305335e-01 numeric=-7.304549e-01 rel_err=1.08e-04 (h=1e-2:1.4e-01 1e-3:6.3e-03 1e-4:1.1e-04)
+I (73593) vww_train: L2  pw W     [   78] analytic=-4.799422e-01 numeric=-4.793331e-01 rel_err=1.27e-03 (h=1e-2:1.9e-02 1e-3:1.1e-02 1e-4:1.3e-03)
+I (75053) vww_train: L5  dw(s2) W [   13] analytic= 1.222615e+00 numeric= 1.220666e+00 rel_err=1.59e-03 (h=1e-2:6.2e-02 1e-3:2.4e-02 1e-4:1.6e-03)
+I (76513) vww_train: L13 dw W     [  268] analytic=-2.504570e-01 numeric=-2.505630e-01 rel_err=4.23e-04 (h=1e-2:1.3e-02 1e-3:1.8e-03 1e-4:4.2e-04)
+I (77963) vww_train: L14 gamma    [  100] analytic=-1.015310e-01 numeric=-1.014769e-01 rel_err=5.33e-04 (h=1e-2:1.2e-03 1e-3:5.3e-04 1e-4:2.0e-03)
+I (79423) vww_train: L20 bias     [   14] analytic=-1.727543e-01 numeric=-1.727789e-01 rel_err=1.43e-04 (h=1e-2:7.8e-03 1e-3:1.4e-04 1e-4:2.7e-03)
+I (80893) vww_train: L26 pw W     [61185] analytic=-4.713268e-01 numeric=-4.713237e-01 rel_err=6.51e-06 (h=1e-2:3.8e-04 1e-3:6.5e-06 1e-4:7.8e-04)
+I (82353) vww_train: FC  W        [  239] analytic= 6.526641e-02 numeric= 6.526522e-02 rel_err=1.82e-05 (h=1e-2:1.8e-05 1e-3:1.6e-04 1e-4:1.2e-03)
+I (82353) vww_train: Gradient check worst rel_err=1.59e-03 -> PASS
+I (99963) vww_train: ----- Mean Layer Timing (SINGLE CORE, batch=1, steps=16) [us] -----
+I (99973) vww_train: li  kind in->out              F_conv     F_ew |     B_conv     B_ew
+I (99973) vww_train: L0  conv 96x96x3->48x8       51862.8   2682.6 |    42970.6   5383.6
+I (99983) vww_train: L1  dw   48x48x8->48x8       15847.4   2859.1 |    21203.2   4875.4
+I (99993) vww_train: L2  pw   48x48x8->48x16       5048.6   6916.2 |    21245.8   9803.7
+I (99993) vww_train: L3  dw   48x48x16->24x16      9429.9   1288.5 |    13725.5   2274.4
+I (100003) vww_train: L4  pw   24x24x16->24x32      2743.0   3373.2 |     5702.6   5044.3
+I (100013) vww_train: L5  dw   24x24x32->24x32     16174.6   2889.4 |    21303.9   5090.9
+I (100023) vww_train: L6  pw   24x24x32->24x32      4735.4   3362.6 |     9686.5   5103.3
+I (100023) vww_train: L7  dw   24x24x32->12x32      5028.8    599.0 |     7089.4   1019.9
+I (100033) vww_train: L8  pw   12x12x32->12x64      2019.4   1469.7 |     4422.8   2551.4
+I (100043) vww_train: L9  dw   12x12x64->12x64      8233.4   1039.9 |    11012.2   2255.4
+I (100053) vww_train: L10 pw   12x12x64->12x64      3798.9   1465.4 |     8254.2   2285.2
+I (100063) vww_train: L11 dw   12x12x64->6x64       2572.8    302.1 |     3886.2    543.6
+I (100063) vww_train: L12 pw   6x6x64->6x128        2369.7    817.8 |     4564.9   1044.8
+I (100073) vww_train: L13 dw   6x6x128->6x128       4559.8    600.2 |     5953.6   1144.6
+I (100083) vww_train: L14 pw   6x6x128->6x128       4479.5    818.2 |     9179.3   1048.9
+I (100093) vww_train: L15 dw   6x6x128->6x128       4547.6    586.6 |     6004.5   1128.8
+I (100103) vww_train: L16 pw   6x6x128->6x128       4502.2    828.0 |     9225.7   1037.5
+I (100103) vww_train: L17 dw   6x6x128->6x128       4550.6    588.1 |     5941.4   1121.4
+I (100113) vww_train: L18 pw   6x6x128->6x128       4531.2    841.1 |     9195.2   1018.9
+I (100123) vww_train: L19 dw   6x6x128->6x128       4557.0    587.1 |     5982.1   1118.0
+I (100133) vww_train: L20 pw   6x6x128->6x128       4547.4    852.8 |     9220.6   1001.2
+I (100143) vww_train: L21 dw   6x6x128->6x128       4554.1    588.6 |     6011.4   1120.4
+I (100143) vww_train: L22 pw   6x6x128->6x128       4546.0    853.1 |     9210.4    994.1
+I (100153) vww_train: L23 dw   6x6x128->3x128       1827.2    227.1 |     2499.1    318.0
+I (100163) vww_train: L24 pw   3x3x128->3x256       8183.5    600.1 |    17545.9    576.3
+I (100173) vww_train: L25 dw   3x3x256->3x256       3226.4    451.7 |     3951.0    634.1
+I (100173) vww_train: L26 pw   3x3x256->3x256      15893.5    618.1 |    34626.6    506.4
+I (100183) vww_train: SINGLE: fwd=242.8 ms bwd=370.0 ms adam=224.3 ms step=837.1 ms | eval16 loss=0.157554
+I (111703) vww_train: ----- Mean Layer Timing (DUAL CORE, batch=1, steps=16) [us] -----
+I (111703) vww_train: li  kind in->out              F_conv     F_ew |     B_conv     B_ew
+I (111703) vww_train: L0  conv 96x96x3->48x8       31571.5   2278.1 |    27362.5   3602.4
+I (111713) vww_train: L1  dw   48x48x8->48x8       10015.4   2359.4 |    14263.6   3837.6
+I (111723) vww_train: L2  pw   48x48x8->48x16       3965.6   6022.8 |    18483.2   6518.2
+I (111733) vww_train: L3  dw   48x48x16->24x16      6503.5   1024.8 |     9784.2   1673.5
+I (111733) vww_train: L4  pw   24x24x16->24x32      1963.8   2807.4 |     4008.2   3650.9
+I (111743) vww_train: L5  dw   24x24x32->24x32     10106.6   2391.2 |    13071.2   3615.1
+I (111753) vww_train: L6  pw   24x24x32->24x32      3230.0   2816.6 |     6353.4   3725.1
+I (111763) vww_train: L7  dw   24x24x32->12x32      3431.7    451.4 |     4840.4    670.9
+I (111773) vww_train: L8  pw   12x12x32->12x64      1280.8   1017.8 |     2794.7   1794.4
+I (111773) vww_train: L9  dw   12x12x64->12x64      5144.6    960.8 |     6627.8   1603.5
+I (111783) vww_train: L10 pw   12x12x64->12x64      2387.2   1012.1 |     4895.4   1541.9
+I (111793) vww_train: L11 dw   12x12x64->6x64       1610.4    304.8 |     2433.7    547.1
+I (111803) vww_train: L12 pw   6x6x64->6x128        1662.1    570.1 |     2967.3    700.6
+I (111803) vww_train: L13 dw   6x6x128->6x128       2871.8    428.1 |     3609.4    750.4
+I (111813) vww_train: L14 pw   6x6x128->6x128       3030.3    539.4 |     6179.4    707.9
+I (111823) vww_train: L15 dw   6x6x128->6x128       2882.1    426.8 |     3623.6    735.1
+I (111833) vww_train: L16 pw   6x6x128->6x128       2973.2    535.6 |     6363.7    698.1
+I (111843) vww_train: L17 dw   6x6x128->6x128       2878.2    425.6 |     3604.4    733.2
+I (111843) vww_train: L18 pw   6x6x128->6x128       3008.6    536.9 |     6360.5    692.7
+I (111853) vww_train: L19 dw   6x6x128->6x128       2874.2    422.0 |     3632.9    732.3
+I (111863) vww_train: L20 pw   6x6x128->6x128       2982.2    541.6 |     6368.5    668.5
+I (111873) vww_train: L21 dw   6x6x128->6x128       2872.1    410.1 |     3628.4    731.7
+I (111883) vww_train: L22 pw   6x6x128->6x128       2986.7    545.4 |     6320.3    654.8
+I (111883) vww_train: L23 dw   6x6x128->3x128       1829.9    227.1 |     1542.6    321.2
+I (111893) vww_train: L24 pw   3x3x128->3x256       5088.9    602.6 |    10400.4    570.1
+I (111903) vww_train: L25 dw   3x3x256->3x256       2090.2    452.8 |     2486.8    634.9
+I (111913) vww_train: L26 pw   3x3x256->3x256       9579.6    621.4 |    19510.0    497.2
+I (111923) vww_train: DUAL  : fwd=161.9 ms bwd=244.5 ms adam=130.4 ms step=536.8 ms | eval16 loss=0.157554
+I (111923) vww_train: ================ SINGLE vs DUAL (batch=1, 16 steps from pretrained) ================
+I (111933) vww_train: Forward  :    242.8 ->    161.9 ms  1.50x
+I (111943) vww_train: Backward :    370.0 ->    244.5 ms  1.51x
+I (111953) vww_train: Adam     :    224.3 ->    130.4 ms  1.72x
+I (111953) vww_train: Step     :    837.1 ->    536.8 ms  1.56x
+I (111963) vww_train: Result S==D: yes (0.157554 / 0.157554)
+I (112103) vww_train: === Fine-tune: DUAL CORE | batch=1 | 3 epochs x 200 images | Adam lr=5.0e-05 | hflip=1 | BN frozen ===
+I (220663) vww_train: Epoch 1/3 | train_loss=0.31633 train_acc(online)=87.0% | 536.8 ms/step | epoch=107.4 s
+I (254163) vww_train: Epoch 1 test: acc=85.50% (171/200) loss=0.30206 | 167.5 ms/img
+I (362713) vww_train: Epoch 2/3 | train_loss=0.27157 train_acc(online)=87.5% | 536.8 ms/step | epoch=107.4 s
+I (396233) vww_train: Epoch 2 test: acc=85.00% (170/200) loss=0.30012 | 167.6 ms/img
+I (504783) vww_train: Epoch 3/3 | train_loss=0.25015 train_acc(online)=89.0% | 536.8 ms/step | epoch=107.4 s
+I (538293) vww_train: Epoch 3 test: acc=84.50% (169/200) loss=0.30229 | 167.5 ms/img
+I (538293) vww_train: [mem end] internal free=55 KB (min 39 KB) | PSRAM free=2593 KB (min 2570 KB)
+I (538293) vww_train: Benchmark done.
+I (538303) main_task: Returned from app_main()

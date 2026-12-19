@@ -1,0 +1,128 @@
+I (102) esp_image: segment 2: paddr=0001de38 vaddr=40374000 sizeI (1258) ad_model: params=267928 (1046.6 KB FP32), PSRAM free after alloc=2011 KB
+I (1268) ad_gemm: SRAM tiles: panel=160 KB, A-block=2x24 KB, internal free=102 KB
+I (1268) ad_dual: pool ready: cores=(0,1), esp-dsp=yes
+I (1668) ad_train: ----- Gradient check (B=32, central diff h=1e-03) -----
+I (1828) ad_train: D0 W    [31226] analytic= 2.270019e-02 numeric= 2.253055e-02 rel_err=7.47e-03
+I (1978) ad_train: D0 gamma[   57] analytic= 9.251788e-03 numeric= 9.298325e-03 rel_err=5.00e-03
+I (2138) ad_train: D1 W    [ 5470] analytic=-1.834418e-02 numeric=-1.877546e-02 rel_err=2.30e-02
+I (2298) ad_train: D1 gamma[   30] analytic=-6.293392e-03 numeric=-6.318092e-03 rel_err=3.91e-03
+I (2448) ad_train: D2 W    [ 2741] analytic=-1.736659e-02 numeric=-1.740456e-02 rel_err=2.18e-03
+I (2608) ad_train: D2 gamma[   57] analytic= 3.926904e-03 numeric= 3.933907e-03 rel_err=1.78e-03
+I (2758) ad_train: D3 W    [12177] analytic=-1.098464e-02 numeric=-1.114607e-02 rel_err=1.45e-02
+I (2918) ad_train: D3 gamma[   54] analytic= 5.999726e-03 numeric= 5.960464e-03 rel_err=6.54e-03
+I (3078) ad_train: D4 W    [  562] analytic= 1.422745e-02 numeric= 1.430511e-02 rel_err=5.43e-03
+I (3228) ad_train: D4 gamma[    5] analytic= 6.077808e-03 numeric= 5.841255e-03 rel_err=3.89e-02
+I (3388) ad_train: D5 W    [  531] analytic=-1.776058e-02 numeric=-1.776218e-02 rel_err=9.05e-05
+I (3538) ad_train: D5 gamma[    2] analytic= 1.997122e-03 numeric= 2.026558e-03 rel_err=1.45e-02
+I (3698) ad_train: D6 W    [ 7547] analytic= 5.551110e-03 numeric= 5.602836e-03 rel_err=9.23e-03
+I (3848) ad_train: D6 gamma[   70] analytic= 2.672920e-03 numeric= 2.682209e-03 rel_err=3.46e-03
+I (4008) ad_train: D7 W    [15344] analytic=-7.839290e-03 numeric=-7.748603e-03 rel_err=1.16e-02
+I (4168) ad_train: D7 gamma[   84] analytic=-2.304679e-03 numeric=-2.264977e-03 rel_err=1.72e-02
+I (4318) ad_train: D8 W    [10770] analytic= 3.931828e-03 numeric= 3.933907e-03 rel_err=5.28e-04
+I (4478) ad_train: D8 gamma[   63] analytic= 7.515656e-03 numeric= 7.510185e-03 rel_err=7.28e-04
+I (4638) ad_train: D9 W    [30300] analytic=-4.006664e-03 numeric=-3.993511e-03 rel_err=3.28e-03
+I (4798) ad_train: D9 bias [   31] analytic=-7.385327e-03 numeric=-7.390975e-03 rel_err=7.64e-04
+I (4798) ad_train: Gradient check worst rel_err=3.89e-02 -> PASS
+I (4978) ad_train: === SINGLE CORE | SRAM-tiled GEMM | B=32 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (9388) ad_train: Epoch 1/2 | train_mse=1.605059 | val_mse=1.767152 | fwd=620.42 ms bwd=1112.15 ms adam=2357.06 ms
+I (13808) ad_train: Epoch 2/2 | train_mse=1.023566 | val_mse=1.689843 | fwd=620.45 ms bwd=1112.16 ms adam=2357.03 ms
+I (13808) ad_train: ----- Mean Layer Timing (SINGLE CORE, B=32, steps=16) [us] -----
+I (13818) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (13828) ad_train: D0  640x128      19755.6        0.0        0.0   0.00%   1363.4 |    19569.6   0.00%        0.8   0.00%   1574.6
+I (13838) ad_train: D1  128x128       3998.5        0.0        0.0   0.00%   1318.4 |     3600.2   0.00%     4778.9   0.00%   1506.1
+I (13848) ad_train: D2  128x128       3996.4        0.0        0.0   0.00%   1316.4 |     3604.5   0.00%     4779.9   0.00%   1498.8
+I (13858) ad_train: D3  128x128       3984.5        0.0        0.0   0.00%   1294.3 |     3640.0   0.00%     4776.8   0.00%   1340.4
+I (13868) ad_train: D4  128x8          300.3        0.0        0.0   0.00%     81.6 |      522.6   0.00%      446.4   0.00%     85.5
+I (13878) ad_train: D5  8x128          441.2        0.0        0.0   0.00%   1287.9 |      261.2   0.00%      336.1   0.00%   1488.8
+I (13898) ad_train: D6  128x128       4110.3        0.0        0.0   0.00%   1289.2 |     3606.0   0.00%     4577.8   0.00%   1483.4
+I (13908) ad_train: D7  128x128       3982.7        0.0        0.0   0.00%   1282.2 |     3603.6   0.00%     4576.6   0.00%   1488.4
+I (13918) ad_train: D8  128x128       3994.2        0.0        0.0   0.00%   1292.5 |     3602.1   0.00%     4577.1   0.00%   1541.9
+I (13928) ad_train: D9  128x640      19128.0        0.0        0.0   0.00%   3157.0 |    26916.2   0.00%    25325.8   0.00%   3895.6
+I (13938) ad_train: Mean per step: fwd=77554.5 us | bwd=139019.6 us | F+B=216574.1 us | adam=294631.0 us | step=511212.0 us
+I (14128) ad_train: === DUAL CORE | SRAM-tiled GEMM | B=32 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (17058) ad_train: Epoch 1/2 | train_mse=1.605059 | val_mse=1.767152 | fwd=397.66 ms bwd=830.67 ms adam=1403.29 ms
+I (19988) ad_train: Epoch 2/2 | train_mse=1.023566 | val_mse=1.689843 | fwd=396.96 ms bwd=831.50 ms adam=1404.34 ms
+I (19998) ad_train: ----- Mean Layer Timing (DUAL CORE, B=32, steps=16) [us] -----
+I (19998) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (20008) ad_train: D0  640x128      11910.3    11830.1    11231.4   5.03%    869.6 |    13235.9   0.06%        0.8   0.00%    980.0
+I (20018) ad_train: D1  128x128       2555.9     2476.4     2467.8   0.34%    819.6 |     2454.1   0.19%     3432.7   0.07%    946.1
+I (20038) ad_train: D2  128x128       2608.2     2528.7     2520.8   0.30%    820.2 |     2427.7   0.17%     3427.2   0.23%    943.6
+I (20048) ad_train: D3  128x128       2595.9     2517.2     2510.6   0.25%    819.2 |     2513.2   0.19%     3422.8   0.14%    855.9
+I (20058) ad_train: D4  128x8          250.0      169.0      168.8   0.07%     86.1 |      456.2   0.45%      450.7   2.27%     90.0
+I (20068) ad_train: D5  8x128          483.9      403.2      405.1   0.39%    825.4 |      217.8   0.34%      270.5   2.91%    919.5
+I (20078) ad_train: D6  128x128       2753.9     2674.2     2673.6   0.02%    819.6 |     2452.3   0.11%     3065.6   0.05%    921.1
+I (20088) ad_train: D7  128x128       2606.2     2526.8     2519.2   0.29%    819.7 |     2450.5   0.22%     3060.6   0.09%    920.4
+I (20108) ad_train: D8  128x128       2614.4     2535.7     2517.4   0.70%    825.6 |     2428.5   0.04%     3062.8   0.12%    969.5
+I (20118) ad_train: D9  128x640      11835.7    11757.2    11694.9   0.53%   2563.5 |    27600.9   0.02%    16155.8   0.01%   3739.8
+I (20128) ad_train: Mean per step: fwd=49664.1 us | bwd=103885.6 us | F+B=153549.8 us | adam=175477.2 us | step=329033.8 us
+I (20338) ad_train: === SINGLE CORE | SRAM-tiled GEMM | B=64 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (26278) ad_train: Epoch 1/2 | train_mse=1.616281 | val_mse=1.762072 | fwd=1127.68 ms bwd=1847.33 ms adam=2357.14 ms
+I (32218) ad_train: Epoch 2/2 | train_mse=1.021337 | val_mse=1.666575 | fwd=1127.65 ms bwd=1847.31 ms adam=2357.13 ms
+I (32218) ad_train: ----- Mean Layer Timing (SINGLE CORE, B=64, steps=16) [us] -----
+I (32228) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (32238) ad_train: D0  640x128      35256.5        0.0        0.0   0.00%   2562.4 |    33361.1   0.00%        0.8   0.00%   3363.1
+I (32248) ad_train: D1  128x128       7227.2        0.0        0.0   0.00%   2510.2 |     6975.9   0.00%     7935.9   0.00%   3056.7
+I (32258) ad_train: D2  128x128       7198.1        0.0        0.0   0.00%   2509.9 |     6978.8   0.00%     7936.9   0.00%   3123.8
+I (32268) ad_train: D3  128x128       7183.4        0.0        0.0   0.00%   2471.4 |     6993.2   0.00%     7937.2   0.00%   2789.1
+I (32278) ad_train: D4  128x8          549.2        0.0        0.0   0.00%    149.6 |      990.1   0.00%      836.3   0.00%    164.6
+I (32288) ad_train: D5  8x128         1066.2        0.0        0.0   0.00%   2377.3 |      743.6   0.00%      567.1   0.00%   2952.3
+I (32308) ad_train: D6  128x128       7190.2        0.0        0.0   0.00%   2508.2 |     6997.3   0.00%     7665.1   0.00%   2957.2
+I (32318) ad_train: D7  128x128       7157.0        0.0        0.0   0.00%   2509.4 |     6979.2   0.00%     7664.0   0.00%   2966.9
+I (32328) ad_train: D8  128x128       7143.2        0.0        0.0   0.00%   2544.9 |     6972.8   0.00%     7664.4   0.00%   3217.9
+I (32338) ad_train: D9  128x640      34404.8        0.0        0.0   0.00%   6259.5 |    32884.8   0.00%    40715.4   0.00%   7511.1
+I (32348) ad_train: Mean per step: fwd=140958.3 us | bwd=230915.4 us | F+B=371873.8 us | adam=294641.9 us | step=666522.2 us
+I (32568) ad_train: === DUAL CORE | SRAM-tiled GEMM | B=64 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (36408) ad_train: Epoch 1/2 | train_mse=1.616281 | val_mse=1.762072 | fwd=683.86 ms bwd=1203.99 ms adam=1405.41 ms
+I (40248) ad_train: Epoch 2/2 | train_mse=1.021337 | val_mse=1.666575 | fwd=680.84 ms bwd=1205.10 ms adam=1403.66 ms
+I (40248) ad_train: ----- Mean Layer Timing (DUAL CORE, B=64, steps=16) [us] -----
+I (40258) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (40268) ad_train: D0  640x128      20565.7    20483.2    20474.8   0.04%   1621.0 |    19950.4   0.04%        0.9   0.00%   2221.8
+I (40278) ad_train: D1  128x128       4274.6     4194.9     4193.8   0.03%   1594.1 |     3793.0   0.07%     5165.4   0.05%   1990.0
+I (40298) ad_train: D2  128x128       4249.4     4169.2     4169.2   0.00%   1607.6 |     3782.6   0.18%     5148.1   0.06%   2043.4
+I (40308) ad_train: D3  128x128       4244.2     4164.9     4159.0   0.14%   1580.8 |     3902.7   0.23%     5135.5   0.02%   1835.9
+I (40318) ad_train: D4  128x8          417.1      337.1      335.8   0.30%    154.9 |      683.2   0.23%      804.2   2.60%    169.8
+I (40328) ad_train: D5  8x128         1033.9      954.4      958.8   0.43%   1511.9 |      631.8   0.84%      389.2   1.91%   1891.8
+I (40338) ad_train: D6  128x128       4270.6     4190.9     4171.8   0.45%   1583.7 |     3904.8   0.14%     4712.4   0.10%   1832.6
+I (40348) ad_train: D7  128x128       4278.9     4199.4     4186.2   0.31%   1571.1 |     3903.8   2.88%     4714.0   0.07%   1926.6
+I (40368) ad_train: D8  128x128       4309.8     4230.9     4212.2   0.44%   1587.6 |     3891.2   0.20%     4715.2   0.05%   2136.9
+I (40378) ad_train: D9  128x640      19402.6    19323.9    19065.1   1.33%   5253.5 |    27966.4   0.07%    24183.1   0.01%   7128.7
+I (40388) ad_train: Mean per step: fwd=85293.3 us | bwd=150568.2 us | F+B=235861.5 us | adam=175566.4 us | step=411434.9 us
+I (40658) ad_train: === SINGLE CORE | SRAM-tiled GEMM | B=128 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (50028) ad_train: Epoch 1/2 | train_mse=1.617651 | val_mse=1.750237 | fwd=2202.92 ms bwd=3642.58 ms adam=2356.17 ms
+I (59398) ad_train: Epoch 2/2 | train_mse=1.003301 | val_mse=1.646375 | fwd=2202.90 ms bwd=3642.59 ms adam=2356.16 ms
+I (59398) ad_train: ----- Mean Layer Timing (SINGLE CORE, B=128, steps=16) [us] -----
+I (59408) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (59418) ad_train: D0  640x128      70298.0        0.0        0.0   0.00%   5034.4 |    66722.9   0.00%        0.8   0.00%   7078.4
+I (59428) ad_train: D1  128x128      13815.7        0.0        0.0   0.00%   5072.1 |    13839.6   0.00%    14397.6   0.00%   6333.8
+I (59438) ad_train: D2  128x128      13838.8        0.0        0.0   0.00%   5076.2 |    13854.4   0.00%    14392.6   0.00%   6606.4
+I (59448) ad_train: D3  128x128      13825.0        0.0        0.0   0.00%   5098.9 |    13854.7   0.00%    14398.1   0.00%   6309.1
+I (59458) ad_train: D4  128x8         2050.6        0.0        0.0   0.00%    285.2 |     1970.7   0.00%     1558.6   0.00%    346.4
+I (59468) ad_train: D5  8x128         1567.5        0.0        0.0   0.00%   4993.8 |     1704.6   0.00%     1140.1   0.00%   6346.8
+I (59488) ad_train: D6  128x128      13770.1        0.0        0.0   0.00%   5076.5 |    13801.3   0.00%    14093.8   0.00%   6596.7
+I (59498) ad_train: D7  128x128      13784.2        0.0        0.0   0.00%   5077.7 |    13814.9   0.00%    14097.1   0.00%   6403.2
+I (59508) ad_train: D8  128x128      13771.4        0.0        0.0   0.00%   5072.2 |    13829.4   0.00%    14093.2   0.00%   6560.8
+I (59518) ad_train: D9  128x640      65276.3        0.0        0.0   0.00%  12398.9 |    65286.2   0.00%    81132.9   0.00%  14745.8
+I (59528) ad_train: Mean per step: fwd=275363.5 us | bwd=455323.7 us | F+B=730687.2 us | adam=294520.2 us | step=1025214.6 us
+I (59798) ad_train: === DUAL CORE | SRAM-tiled GEMM | B=128 | 2 epochs x 8 batches | Adam lr=0.0010 ===
+I (65738) ad_train: Epoch 1/2 | train_mse=1.617651 | val_mse=1.750237 | fwd=1319.48 ms bwd=2150.99 ms adam=1401.95 ms
+I (71678) ad_train: Epoch 2/2 | train_mse=1.003301 | val_mse=1.646375 | fwd=1320.02 ms bwd=2152.10 ms adam=1405.25 ms
+I (71678) ad_train: ----- Mean Layer Timing (DUAL CORE, B=128, steps=16) [us] -----
+I (71688) ad_train: li  shape         F_gemm       F_c0       F_c1  F_imb%     F_ew |       B_dW dW_imb%       B_dX dX_imb%     B_ew
+I (71698) ad_train: D0  640x128      40906.6    40747.3    40735.8   0.03%   3309.1 |    35830.9   0.06%        0.9   0.00%   4593.0
+I (71708) ad_train: D1  128x128       7889.5     7798.9     7808.2   0.12%   3441.2 |     7735.9   0.01%     8372.3   0.05%   4132.2
+I (71718) ad_train: D2  128x128       7927.1     7826.2     7846.2   0.25%   3444.9 |     7754.1   0.00%     8346.2   0.05%   4282.4
+I (71728) ad_train: D3  128x128       7907.2     7807.2     7830.8   0.30%   3370.6 |     7775.3   0.03%     8348.1   0.02%   4120.8
+I (71748) ad_train: D4  128x8         1587.4     1508.2     1504.2   0.26%    289.4 |     1283.4   0.39%     1400.8   0.35%    350.4
+I (71758) ad_train: D5  8x128         1490.5     1409.8     1411.3   0.10%   3327.9 |     1335.1   0.07%      758.3   0.22%   4212.1
+I (71768) ad_train: D6  128x128       7929.7     7849.9     7850.1   0.00%   3487.2 |     7674.1   0.02%     7900.6   0.06%   4507.0
+I (71778) ad_train: D7  128x128       7814.6     7665.0     7726.2   0.78%   3443.9 |     7722.8   0.02%     7868.6   0.04%   4563.9
+I (71788) ad_train: D8  128x128       7757.6     7653.5     7679.6   0.34%   3444.9 |     7753.7   0.02%     7839.8   0.05%   4558.4
+I (71798) ad_train: D9  128x640      35564.4    35479.7    35167.1   0.88%  10455.0 |    35762.4   0.31%    48003.8   0.01%  14142.6
+I (71818) ad_train: Mean per step: fwd=164968.6 us | bwd=268943.3 us | F+B=433911.9 us | adam=175449.5 us | step=609368.2 us
+I (71828) ad_train: ================ SUMMARY (mean per training step) ================
+I (71828) ad_train:    B |  Forward us (S->D, x) | Backward us (S->D, x) |      F+B us (S->D, x) | Step+Adam us (S->D, x) | loss S==D
+I (71848) ad_train:   32 |    77554->   49664 1.56x |   139020->  103886 1.34x |   216574->  153550 1.41x |   511212->  329034 1.55x | yes (1.689843/1.689843)
+I (71858) ad_train:   64 |   140958->   85293 1.65x |   230915->  150568 1.53x |   371874->  235862 1.58x |   666522->  411435 1.62x | yes (1.666575/1.666575)
+I (71868) ad_train:  128 |   275364->  164969 1.67x |   455324->  268943 1.69x |   730687->  433912 1.68x |  1025215->  609368 1.68x | yes (1.646375/1.646375)
+I (71888) ad_train: Benchmark done.
+I (71888) main_task: Returned from app_main()

@@ -1,0 +1,6 @@
+pretrained train: acc=82.50% loss=0.33496 n=200
+pretrained test: acc=85.00% loss=0.30421 n=200
+test[0] label=1 logits=(-1.123812, 1.237724)
+test[1] label=0 logits=(1.289779, -1.254061)
+test[2] label=1 logits=(-0.974398, 1.064799)
+test[3] label=1 logits=(-0.848660, 0.923845)
